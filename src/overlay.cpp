@@ -530,7 +530,7 @@ static void LayoutToolbar(Overlay* o) {
         items = {{B_CANCEL, (int)(64 * s)}, {B_START, (int)(96 * s)}};
     } else {
         items = {{B_RECT, bs}, {B_ARROW, bs}, {B_PEN, bs}, {B_TEXT, bs}, {B_MOSAIC, bs}, {-1, sepw},
-                 {B_UNDO, bs}, {B_PIN, bs}, {B_COPY, bs}, {B_SAVE, bs}, {-1, (int)(8 * s)},
+                 {B_UNDO, bs}, {B_PIN, bs}, {B_SAVE, bs}, {-1, (int)(8 * s)},
                  {B_CANCEL, (int)(54 * s)}, {B_DONE, (int)(64 * s)}};
     }
     int tbW = pad * 2;
@@ -591,7 +591,7 @@ static const wchar_t* BtnTip(int id) {
     case B_PIN: return L"贴到屏幕  F3";
     case B_COPY: return L"复制到剪贴板  Ctrl+C";
     case B_SAVE: return L"保存到桌面  Ctrl+S";
-    case B_DONE: return L"复制并保存  Enter";
+    case B_DONE: return L"复制到剪贴板  Enter";
     case B_CANCEL: return L"取消  Esc";
     case B_START: return L"开始录制  Enter";
     default: if (id >= B_C0 && id <= B_C4) return kColorNames[id - B_C0];
@@ -1011,9 +1011,9 @@ static void PressButton(Overlay* o, int id) {
         Refresh(o);
     } else if (id == B_UNDO) Undo(o);
     else if (id == B_PIN) Finish(o, 3, false);
-    else if (id == B_COPY) Finish(o, 1, false);
+    else if (id == B_COPY || id == B_DONE) Finish(o, 1, false);
     else if (id == B_SAVE) Finish(o, 2, false);
-    else if (id == B_DONE || id == B_START) Finish(o, 0, false);
+    else if (id == B_START) Finish(o, 0, false);
     else if (id == B_CANCEL) Cancel(o);
 }
 
@@ -1233,7 +1233,7 @@ static LRESULT CALLBACK OverlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         if (o->st == OvState::Edit && !o->pick && o->tool == TOOL_NONE && !o->editingText &&
             HitBtn(o, p) < 0 && PtInRect(&o->sel, p)) {
-            Finish(o, 0, false);
+            Finish(o, 1, false);
         }
         return 0;
     }
@@ -1259,19 +1259,21 @@ static LRESULT CALLBACK OverlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_KEYDOWN: {
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (o->editingText) {
             if (w == VK_ESCAPE) { CommitText(o); Refresh(o); return 0; }
-            if (w == VK_RETURN && !(GetKeyState(VK_SHIFT) & 0x8000)) { CommitText(o); Refresh(o); return 0; }
+            if (w == VK_RETURN && !shift) { CommitText(o); Refresh(o); return 0; }
             if (w == VK_BACK) { if (!o->textShape.text.empty()) o->textShape.text.pop_back(); Refresh(o); return 0; }
             if (ctrl && w == 'Z') { Undo(o); return 0; }
             return 0;
         }
         if (w == VK_ESCAPE) { Cancel(o); return 0; }
         if (w == VK_RETURN) {
-            if (o->st == OvState::Edit) Finish(o, 0, false);
+            int defAct = o->pick ? 0 : 1;  // screenshot defaults to clipboard
+            if (o->st == OvState::Edit) Finish(o, defAct, false);
             else if (o->st == OvState::Hover && o->hasHover) {
                 if (o->pick && !o->windowOnly) { EnterEdit(o, o->hoverRc); Refresh(o); }
-                else Finish(o, 0, true);
+                else Finish(o, defAct, true);
             }
             return 0;
         }
@@ -1282,7 +1284,7 @@ static LRESULT CALLBACK OverlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (o->st == OvState::Edit && !o->pick) {
             if (ctrl && w == 'Z') { Undo(o); return 0; }
             if (ctrl && w == 'C') { Finish(o, 1, false); return 0; }
-            if (ctrl && w == 'S') { Finish(o, 2, false); return 0; }
+            if (ctrl && w == 'S') { Finish(o, shift ? 0 : 2, false); return 0; }
         }
         if (o->st == OvState::Edit && (w == VK_LEFT || w == VK_RIGHT || w == VK_UP || w == VK_DOWN)) {
             int dx = w == VK_LEFT ? -1 : w == VK_RIGHT ? 1 : 0, dy = w == VK_UP ? -1 : w == VK_DOWN ? 1 : 0;
@@ -1387,7 +1389,7 @@ void StartScreenshot(CapMode mode, CapSource src) {
         RestoreMain(ms, false);
         g.captureActive = false;
         if (!ok) { ShowToast(L"全屏截图失败：无法抓取屏幕", true); return; }
-        DoOutput(img, 0, mon);
+        DoOutput(img, 1, mon);
         return;
     }
     StartOverlay(false, mode == CapMode::Window, src, nullptr);

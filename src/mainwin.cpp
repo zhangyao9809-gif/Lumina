@@ -530,7 +530,7 @@ static void PaintHome(Graphics& gr, float W, float H, float s) {
             Pen bp(Color(16, 0, 0, 0), 1.f);
             gr.DrawPath(&bp, &ep);
             gfx::Text(gr, L"暂无已保存的截图或录屏", cx, y + 34 * s, 15 * s, 600, gfx::C(0x1D1D1F), 1);
-            gfx::Text(gr, L"仅「保存」或「完成」会写入桌面并出现在这里；纯「复制」不会生成文件。", cx, y + 60 * s, 13 * s, 400,
+            gfx::Text(gr, L"截图完成后默认复制到剪贴板，不占用桌面空间；手动「保存」或录屏文件会出现在这里。", cx, y + 60 * s, 13 * s, 400,
                       gfx::C(0x6E6E73), 1);
         } else {
             float tGap = 18 * s;
@@ -729,7 +729,7 @@ static void PaintLibrary(Graphics& gr, float W, float H, float s) {
         gfx::Shadow(gr, er, 24 * s, s);
         gfx::FillRound(gr, er, 24 * s, Color(255, 255, 255, 255));
         gfx::Text(gr, L"素材库还是空的", W / 2, y + 54 * s, 18 * s, 600, gfx::C(0x1D1D1F), 1);
-        gfx::Text(gr, L"使用「保存」「完成」或录屏后，桌面上的成品会同步记录到这里。", W / 2, y + 86 * s, 14 * s, 400,
+        gfx::Text(gr, L"点击截图「保存」或录屏结束后，保存到桌面的成品会同步记录到这里。", W / 2, y + 86 * s, 14 * s, 400,
                   gfx::C(0x6E6E73), 1);
         g_mw.maxScroll = 0;
     } else {
