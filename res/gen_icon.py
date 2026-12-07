@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build multi-size Windows app.ico and preview PNG from res/icon_master.png for Lumina."""
+"""Build Windows-native multi-size app.ico (32bpp DIB for <=128px, PNG for 256px) from res/icon_master.png."""
 import io
 import os
 import struct
@@ -8,11 +8,50 @@ from PIL import Image, ImageFilter
 SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 
+def encode_dib_ico_entry(im: Image.Image) -> bytes:
+    """Encode a 32bpp RGBA image as a Windows ICO DIB (BITMAPINFOHEADER + bottom-up BGRA + AND mask)."""
+    w, h = im.size
+    rgba = im.convert("RGBA")
+    px = rgba.load()
+
+    # XOR bitmap: bottom-up 32bpp BGRA
+    xor_rows = bytearray()
+    # AND mask: bottom-up 1bpp padded to 32-bit (4-byte) stride per row
+    and_stride = ((w + 31) // 32) * 4
+    and_rows = bytearray()
+
+    for y in range(h - 1, -1, -1):
+        and_row = bytearray(and_stride)
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            # Unpremultiplied BGRA (Windows ICO standard); zero RGB where fully transparent
+            if a == 0:
+                xor_rows += b"\x00\x00\x00\x00"
+                and_row[x // 8] |= 1 << (7 - (x % 8))
+            else:
+                xor_rows += bytes((b, g, r, a))
+        and_rows += and_row
+
+    bi_size = 40
+    bi_width = w
+    bi_height = h * 2  # XOR + AND
+    bi_planes = 1
+    bi_bitcount = 32
+    bi_compression = 0  # BI_RGB
+    bi_sizeimage = len(xor_rows) + len(and_rows)
+    header = struct.pack(
+        "<IIIHHIIIIII",
+        bi_size, bi_width, bi_height, bi_planes, bi_bitcount,
+        bi_compression, bi_sizeimage, 0, 0, 0, 0,
+    )
+    return header + xor_rows + and_rows
+
+
 def write_ico(master: Image.Image, path: str) -> None:
-    pngs = []
+    frames = []
     for sz in SIZES:
         im = master.resize((sz, sz), Image.LANCZOS)
-        # Gentle unsharp mask on small taskbar/tray sizes keeps the glass edges & spark razor-crisp
+        # Gentle sharpening on small tray/taskbar sizes
         if sz <= 32:
             r, g, b, a = im.split()
             rgb = Image.merge("RGB", (r, g, b)).filter(
@@ -20,16 +59,19 @@ def write_ico(master: Image.Image, path: str) -> None:
             )
             r2, g2, b2 = rgb.split()
             im = Image.merge("RGBA", (r2, g2, b2, a))
-        buf = io.BytesIO()
-        im.save(buf, format="PNG", optimize=True)
-        pngs.append((sz, buf.getvalue()))
+        if sz >= 256:
+            buf = io.BytesIO()
+            im.save(buf, format="PNG", optimize=True)
+            frames.append((sz, buf.getvalue()))
+        else:
+            frames.append((sz, encode_dib_ico_entry(im)))
 
-    count = len(pngs)
+    count = len(frames)
     header = struct.pack("<HHH", 0, 1, count)
     offset = 6 + 16 * count
     entries = bytearray()
     blobs = bytearray()
-    for sz, data in pngs:
+    for sz, data in frames:
         wb = 0 if sz >= 256 else sz
         hb = 0 if sz >= 256 else sz
         entries += struct.pack("<BBBBHHII", wb, hb, 0, 0, 1, 32, len(data), offset)

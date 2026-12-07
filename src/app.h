@@ -41,7 +41,7 @@ namespace Gdiplus { using std::min; using std::max; }
 #include <condition_variable>
 
 #define APP_NAME L"Lumina"
-#define APP_VERSION L"1.0.0"
+#define APP_VERSION L"1.0.1"
 
 // ---------- custom messages ----------
 enum : UINT {

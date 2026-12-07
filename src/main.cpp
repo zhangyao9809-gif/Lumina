@@ -116,6 +116,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
         WriteLogFile(outDir + L"\\selftest.log", log);
         exitCode = ok ? 0 : 1;
     } else {
+        wchar_t exePath[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exePath, nullptr);
+        }
         if (CreateMainWindow(autoStartLaunch ? SW_HIDE : nShow)) {
             RegisterHotkeys(false);
             MSG msg;
