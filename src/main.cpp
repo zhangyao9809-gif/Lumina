@@ -1,4 +1,4 @@
-// 拾屏 — entry point, PerMonitorV2 DPI init, single-instance guard, self-test CLI, message loop
+// Lumina — entry point, PerMonitorV2 DPI init, single-instance guard, self-test CLI, message loop
 #include "app.h"
 #include <cstdio>
 
@@ -12,6 +12,10 @@ static void EnablePerMonitorDpi() {
     SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
 }
 
+// Nothing here reads the "terminate called after..." text; this keeps the C++ demangler out of the exe
+namespace __gnu_cxx { void __verbose_terminate_handler() { abort(); } }
+
+#ifdef LUMINA_TEST
 static void WriteLogFile(const std::wstring& path, const std::wstring& log) {
     std::string u8 = WToU8(log);
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -57,6 +61,7 @@ static bool TestHotkeysAndPresets(std::wstring& log) {
     log += L"[PASS] Hotkey presets & formatting verified\n";
     return true;
 }
+#endif
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
     g.hinst = hInst;
@@ -67,11 +72,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
     std::wstring mode, outDir;
     bool autoStartLaunch = false;
     for (int i = 1; i < argc; i++) {
-        if ((!wcscmp(argv[i], L"--selftest") || !wcscmp(argv[i], L"--render-ui")) && i + 1 < argc) {
+#ifdef LUMINA_TEST
+        if (!wcsncmp(argv[i], L"--", 2) && wcscmp(argv[i], L"--autostart") && i + 1 < argc) {
             mode = argv[i];
-            outDir = argv[i + 1];
-            i++;
-        } else if (!wcscmp(argv[i], L"--autostart")) {
+            outDir = g.testDir = argv[++i];
+            continue;
+        }
+#endif
+        if (!wcscmp(argv[i], L"--autostart")) {
             autoStartLaunch = true;
         }
     }
@@ -101,12 +109,28 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
     LoadSettings();
 
     int exitCode = 0;
-    if (mode == L"--render-ui") {
+#ifdef LUMINA_TEST
+    if (!mode.empty()) CreateDirectoryW(outDir.c_str(), nullptr);
+    if (mode == L"--bench-full" || mode == L"--bench-full60" || mode == L"--bench-avi" ||
+        mode == L"--bench-window" || mode == L"--bench-logoff") {
+        std::wstring log;
+        g.s.saveDir = outDir;
+        g.s.fps = mode == L"--bench-full60" ? 60 : 30;
+        g.s.quality = mode == L"--bench-avi" ? 1 : 0;
+        exitCode = BenchRecord(outDir, mode == L"--bench-window" ? 1 : mode == L"--bench-logoff" ? 2 : 0, 6, log) ? 0 : 1;
+        WriteLogFile(outDir + L"\\bench.log", log);
+    } else if (mode == L"--bench-scroll") {
+        std::wstring log;
+        g.s.saveDir = outDir;
+        exitCode = BenchScroll(log) ? 0 : 1;
+        WriteLogFile(outDir + L"\\bench.log", log);
+    } else if (mode == L"--render-ui") {
         MainRenderViewsForTest(outDir);
     } else if (mode == L"--selftest") {
-        CreateDirectoryW(outDir.c_str(), nullptr);
         std::wstring log;
-        bool ok = OverlaySelfTest(outDir, log);
+        g.s.saveDir = outDir;
+        bool ok = SelfTestStitch(log);
+        ok = OverlaySelfTest(outDir, log) && ok;
         ok = SelfTestPin(log) && ok;
         ok = TestHotkeysAndPresets(log) && ok;
         ok = SelfTestMainUiControls(log) && ok;
@@ -115,7 +139,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
         SelfTestEncode(outDir, false, log); // logs MF status (may be unavailable under Wine)
         WriteLogFile(outDir + L"\\selftest.log", log);
         exitCode = ok ? 0 : 1;
-    } else {
+    } else
+#endif
+    {
         wchar_t exePath[MAX_PATH] = {};
         if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0) {
             SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exePath, nullptr);
@@ -137,6 +163,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
         }
     }
 
+    // Cached fonts/paths/bitmaps live in globals: free them while GDI+ is still running
+    MainReleaseCaches();
+    OverlayReleaseCaches();
+    gfx::ReleaseCaches();
     if (g.gdipToken) Gdiplus::GdiplusShutdown(g.gdipToken);
     CoUninitialize();
     return exitCode;

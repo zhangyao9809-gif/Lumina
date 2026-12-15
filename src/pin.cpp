@@ -624,6 +624,7 @@ void PinDestroyAll() {
 // =====================================================================================
 // Self-test & Visual preview
 // =====================================================================================
+#ifdef LUMINA_TEST
 bool SelfTestPin(std::wstring& log) {
     // 1. Lossless pixel-exact transform verification (non-square 5x3)
     ::Image orig;
@@ -753,3 +754,4 @@ void PinRenderPreview(const std::wstring& outPath) {
         WritePngFile(out, outPath, err);
     }
 }
+#endif

@@ -1,4 +1,4 @@
-// 拾屏 ShiPing — shared declarations
+// Lumina — shared declarations
 #pragma once
 #ifndef UNICODE
 #define UNICODE
@@ -41,7 +41,7 @@ namespace Gdiplus { using std::min; using std::max; }
 #include <condition_variable>
 
 #define APP_NAME L"Lumina"
-#define APP_VERSION L"1.0.1"
+#define APP_VERSION L"1.1.0"
 
 // ---------- custom messages ----------
 enum : UINT {
@@ -71,7 +71,6 @@ struct Settings {
     HotkeyDef hk[HK_COUNT];
     bool sysAudio = true;
     bool mic = false;
-    bool cam = false;
     int quality = 0;     // 0 高清近无损 (H.264 MP4), 1 无损 (RGB24 AVI)
     int resolution = 0;  // 0 原画, 1 1080p, 2 720p
     int fps = 30;        // 30 / 60
@@ -79,6 +78,8 @@ struct Settings {
     bool closeToTray = true;
     bool trayHintShown = false;
     bool autoStart = false;
+    bool autoSave = false;   // also write a PNG when a screenshot is copied
+    std::wstring saveDir;    // empty = Desktop
 };
 
 struct App {
@@ -91,6 +92,7 @@ struct App {
     std::atomic<bool> captureActive{false};
     bool quitting = false;
     HICON iconBig = nullptr, iconSmall = nullptr;
+    std::wstring testDir;    // test builds: keep settings/library out of the real profile
 };
 extern App g;
 
@@ -101,13 +103,14 @@ std::wstring Fmt(const wchar_t* fmt, ...);
 std::wstring ErrText(DWORD err);
 std::wstring HrText(HRESULT hr);
 std::wstring DesktopDir(std::wstring* err = nullptr);
+std::wstring SaveDir(std::wstring* err = nullptr);  // user folder, or Desktop when unset/unavailable
 std::wstring AppDataDir();   // %APPDATA%\Lumina
 std::wstring ThumbDir();     // %LOCALAPPDATA%\Lumina\thumbs
 std::wstring TimeStampName(); // 2026-12-05 183709
 bool CreateUniqueFile(const std::wstring& dir, const std::wstring& base, const std::wstring& ext,
                       std::wstring& outPath, HANDLE& outHandle, std::wstring& err);
 bool EncodePng(const Image& img, std::vector<BYTE>& out, std::wstring& err);
-bool SaveImagePngToDesktop(const Image& img, std::wstring& outPath, std::wstring& err);
+bool SaveImagePng(const Image& img, std::wstring& outPath, std::wstring& err);
 bool WritePngFile(const Image& img, const std::wstring& path, std::wstring& err);
 bool LoadImageFile(const std::wstring& path, Image& out, int maxW = 0);
 Image ScaleImage(const Image& src, int w, int h);
@@ -164,6 +167,8 @@ void DrawIcon(Graphics& g, Icon id, float x, float y, float size, const Color& c
 void Text(Graphics& g, const std::wstring& s, float x, float y, float px, int weight, const Color& c,
           int align = 0 /*0 left 1 center 2 right*/, float tracking = 0.f, float boxW = 0);
 float TextWidth(Graphics& g, const std::wstring& s, float px, int weight, float tracking = 0.f);
+TextRenderingHint TextHint(float scale);
+void ReleaseCaches();  // must run before GdiplusShutdown
 }
 
 // ---------- overlay.cpp ----------
@@ -171,7 +176,10 @@ enum class CapMode { Region, Window, Full };
 enum class CapSource { Button, Hotkey, Tray };
 void StartScreenshot(CapMode mode, CapSource src);
 // Pick a region/window for recording. cb(ok, rect) is called on the UI thread.
-void StartPick(bool windowOnly, CapSource src, std::function<void(bool, RECT)> cb);
+void StartPick(bool windowOnly, CapSource src, std::function<void(bool, RECT)> cb, const wchar_t* startLabel = L"开始录制");
+// action: 0 copy + save, 1 copy (plus save when Settings::autoSave), 2 save
+void OutputImage(const Image& img, int action, RECT screenRc, std::wstring* savedPathOut = nullptr);
+void OverlayReleaseCaches();
 bool OverlayActive();
 bool OverlaySelfTest(const std::wstring& outDir, std::wstring& log);
 void OverlayRenderToolbarPreview(const std::wstring& outPath);
@@ -182,6 +190,44 @@ int PinCount();
 void PinDestroyAll();
 bool SelfTestPin(std::wstring& log);
 void PinRenderPreview(const std::wstring& outPath);
+
+// ---------- capture.cpp ----------
+// Grabs a w x h desktop rectangle. Same = nothing on screen changed, dst left untouched.
+class ScreenGrabber {
+public:
+    enum Result { Fail, Same, New };
+    ScreenGrabber(int w, int h);
+    ~ScreenGrabber();
+    Result Grab(POINT origin, uint32_t* dst);
+    void Restore(uint32_t* dst, RECT r);  // undo drawing on dst inside r (only meaningful after Same)
+    bool UsingGpu() const;
+private:
+    ScreenGrabber(const ScreenGrabber&) = delete;
+    struct Impl;
+    Impl* d_;
+};
+void ParallelRows(int h, const std::function<void(int, int)>& fn);  // fn(y0, y1), y0 even
+
+// ---------- scroll.cpp ----------
+class Stitcher {
+public:
+    enum Result { Still, Moved, Lost, Full };
+    Result Feed(const Image& frame);
+    Image Finish();
+    int Height() const { return rows_ + std::max(0, foot_); }
+    bool Scrolled() const { return foot_ >= 0; }
+private:
+    Image last_;
+    std::vector<uint64_t> sig_;
+    std::vector<uint32_t> px_;
+    int rows_ = 0, pos_ = 0, foot_ = -1;
+};
+void ScrollShotToggle(CapSource src);
+bool ScrollShotActive();
+void ScrollRenderBarPreview(const std::wstring& outPath);
+bool SelfTestStitch(std::wstring& log);
+HWND CreateTestPage();
+bool BenchScroll(std::wstring& log);
 
 // ---------- recorder.cpp ----------
 enum class RecState { Idle, Recording, Paused, Stopping };
@@ -196,6 +242,7 @@ bool MediaFoundationOk();
 void MicMeterEnable(bool on);
 // self test helpers
 bool SelfTestEncode(const std::wstring& dir, bool lossless, std::wstring& log);
+bool BenchRecord(const std::wstring& dir, int mode, int seconds, std::wstring& log);
 bool SelfTestRecLifecycle(const std::wstring& dir, std::wstring& log);
 void RecRenderBarPreview(const std::wstring& outPath);
 
@@ -205,5 +252,6 @@ void MainRefresh();         // re-layout / repaint (library, hotkeys, state)
 void MainNotifyMicLevel(int level);
 bool MainIsCapturingHotkey();
 void ShowMainWindow();
+void MainReleaseCaches();
 void MainRenderViewsForTest(const std::wstring& outDir);
 bool SelfTestMainUiControls(std::wstring& log);

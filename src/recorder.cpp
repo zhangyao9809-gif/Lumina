@@ -1,4 +1,4 @@
-// 拾屏 — screen & audio recorder: WASAPI loopback + mic mixer, Media Foundation H.264/AAC MP4, lossless RGB24 AVI, live UI
+// Lumina — screen & audio recorder: WASAPI loopback + mic mixer, Media Foundation H.264/AAC MP4, lossless RGB24 AVI, live UI
 #include "app.h"
 #include <mfapi.h>
 #include <mfidl.h>
@@ -21,6 +21,11 @@ static const GUID kIID_IMMDeviceEnumerator  = {0xa95664d2, 0x9614, 0x4f35, {0xa7
 static const GUID kIID_IAudioClient         = {0x1cb9ad4c, 0xdbfa, 0x4c32, {0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}};
 static const GUID kIID_IAudioCaptureClient  = {0xc8adbd64, 0xe71e, 0x48a0, {0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}};
 static const GUID kIID_IAudioMeterInformation = {0xc02216f6, 0x8c67, 0x4b5b, {0x9d, 0x00, 0xd0, 0x08, 0xe7, 0x3e, 0x00, 0x64}};
+
+static const GUID kMF_MT_YUV_MATRIX          = {0x3e23d450, 0x2c75, 0x4d25, {0xa0, 0x0e, 0xb9, 0x16, 0x70, 0xd1, 0x23, 0x27}};
+static const GUID kMF_MT_VIDEO_PRIMARIES     = {0xdbfbe4d7, 0x0740, 0x4ee0, {0x81, 0x92, 0x85, 0x0a, 0xb0, 0xe2, 0x19, 0x35}};
+static const GUID kMF_MT_TRANSFER_FUNCTION   = {0x5fb0fce9, 0xbe5c, 0x4935, {0xa8, 0x11, 0xec, 0x83, 0x8f, 0x8e, 0xed, 0x93}};
+static const GUID kMF_MT_VIDEO_NOMINAL_RANGE = {0xc21b8ee5, 0xb956, 0x4071, {0x8d, 0xaf, 0x32, 0x5e, 0xdf, 0x5c, 0xab, 0x11}};
 
 struct IAudioMeterInformationLocal : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetPeakValue(float* pfPeak) = 0;
@@ -127,7 +132,8 @@ static void CalcRecOutputSize(int srcW, int srcH, int resMode, int& outW, int& o
 static void BgraToNv12(const uint32_t* bgra, int stridePx, int w, int h, BYTE* dst) {
     BYTE* yPlane = dst;
     BYTE* uvPlane = dst + (size_t)w * h;
-    for (int y = 0; y < h; y += 2) {
+    ParallelRows(h, [&](int y0, int y1) {
+    for (int y = y0; y < y1; y += 2) {
         const uint32_t* r0 = bgra + (size_t)y * stridePx;
         const uint32_t* r1 = bgra + (size_t)(y + 1) * stridePx;
         BYTE* yp0 = yPlane + (size_t)y * w;
@@ -152,6 +158,7 @@ static void BgraToNv12(const uint32_t* bgra, int stridePx, int w, int h, BYTE* d
             uvp[x + 1] = (BYTE)std::clamp(v, 16, 240);
         }
     }
+    });
 }
 
 static void ScaleBgraFast(const uint32_t* src, int srcW, int srcH, uint32_t* dst, int dstW, int dstH) {
@@ -161,7 +168,8 @@ static void ScaleBgraFast(const uint32_t* src, int srcW, int srcH, uint32_t* dst
     }
     uint32_t rx = (uint32_t)(((uint64_t)srcW << 16) / dstW);
     uint32_t ry = (uint32_t)(((uint64_t)srcH << 16) / dstH);
-    for (int y = 0; y < dstH; y++) {
+    ParallelRows(dstH, [&](int y0, int y1) {
+    for (int y = y0; y < y1; y++) {
         int sy0 = (int)(((uint64_t)y * ry) >> 16);
         int sy1 = std::min(srcH - 1, (int)((((uint64_t)(y + 1) * ry) - 1) >> 16));
         const uint32_t* rA = src + (size_t)sy0 * srcW;
@@ -177,6 +185,7 @@ static void ScaleBgraFast(const uint32_t* src, int srcW, int srcH, uint32_t* dst
             out[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
         }
     }
+    });
 }
 
 // =====================================================================================
@@ -184,10 +193,10 @@ static void ScaleBgraFast(const uint32_t* src, int srcW, int srcH, uint32_t* dst
 // =====================================================================================
 struct IRecWriter {
     virtual ~IRecWriter() = default;
+    // bgraTopDown == nullptr repeats the previous frame (screen did not change)
     virtual bool WriteVideo(const uint32_t* bgraTopDown, int64_t pts100ns, int64_t dur100ns, std::wstring& err) = 0;
     virtual bool WriteAudio(const int16_t* pcmStereo, int frames, int64_t pts100ns, std::wstring& err) = 0;
     virtual bool Finalize(std::wstring& err) = 0;
-    virtual uint64_t BytesWritten() const = 0;
     virtual bool HitSizeCeiling() const { return false; }
 };
 
@@ -198,7 +207,7 @@ static inline HRESULT SetAttrU64Pair(IMFAttributes* a, const GUID& k, UINT32 hi,
 
 class MfMp4Writer : public IRecWriter {
 public:
-    ~MfMp4Writer() override { ReleaseCom(); }
+    ~MfMp4Writer() override { ReleaseCom(); if (last_) last_->Release(); }
 
     bool Init(const std::wstring& path, int w, int h, int fps, bool hasAudio, std::wstring& err, std::wstring* warnOut = nullptr) {
         if (!g_mf.Ensure()) { err = L"系统 Media Foundation 不可用"; return false; }
@@ -243,19 +252,22 @@ public:
         DWORD sz = useNv12_ ? (DWORD)(w_ * h_ * 3 / 2) : (DWORD)(w_ * h_ * 4);
         IMFMediaBuffer* buf = nullptr;
         IMFSample* smp = nullptr;
-        HRESULT hr = g_mf.pMFCreateMemoryBuffer(sz, &buf);
-        if (SUCCEEDED(hr)) {
+        HRESULT hr = S_OK;
+        if (!bgra && last_) {
+            buf = last_;
+            buf->AddRef();
+        } else {
+            hr = bgra ? g_mf.pMFCreateMemoryBuffer(sz, &buf) : E_POINTER;
             BYTE* p = nullptr;
-            hr = buf->Lock(&p, nullptr, nullptr);
+            if (SUCCEEDED(hr)) hr = buf->Lock(&p, nullptr, nullptr);
             if (SUCCEEDED(hr)) {
-                if (useNv12_) {
-                    BgraToNv12(bgra, w_, w_, h_, p);
-                } else {
-                    // Positive MF_MT_DEFAULT_STRIDE = top-down RGB32
-                    memcpy(p, bgra, sz);
-                }
+                if (useNv12_) BgraToNv12(bgra, w_, w_, h_, p);
+                else memcpy(p, bgra, sz);  // positive MF_MT_DEFAULT_STRIDE = top-down RGB32
                 buf->Unlock();
                 buf->SetCurrentLength(sz);
+                if (last_) last_->Release();
+                last_ = buf;
+                last_->AddRef();
             }
         }
         if (SUCCEEDED(hr)) hr = g_mf.pMFCreateSample(&smp);
@@ -266,7 +278,6 @@ public:
         if (smp) smp->Release();
         if (buf) buf->Release();
         if (FAILED(hr)) { err = L"写入视频帧失败：" + HrText(hr); return false; }
-        bytesApprox_ += sz / 16;
         return true;
     }
 
@@ -304,9 +315,15 @@ public:
         return true;
     }
 
-    uint64_t BytesWritten() const override { return bytesApprox_; }
-
 private:
+    // Say explicitly which matrix BgraToNv12 used, otherwise players guess BT.601 for small regions
+    static void TagBt709(IMFMediaType* m) {
+        SetAttrU32(m, kMF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+        SetAttrU32(m, kMF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+        SetAttrU32(m, kMF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+        SetAttrU32(m, kMF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    }
+
     HRESULT TryInit(bool hw, bool highProfile, bool nv12, UINT32 aacBps) {
         ReleaseCom();
         useNv12_ = nv12;
@@ -314,7 +331,6 @@ private:
         IMFMediaType* vOut = nullptr, *vIn = nullptr, *aOut = nullptr, *aIn = nullptr;
         HRESULT hr = g_mf.pMFCreateAttributes(&attr, 3);
         if (SUCCEEDED(hr)) SetAttrU32(attr, kMF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hw ? 1 : 0);
-        if (SUCCEEDED(hr)) SetAttrU32(attr, kMF_SINK_WRITER_DISABLE_THROTTLING, 1);
         if (SUCCEEDED(hr)) attr->SetGUID(kMF_TRANSCODE_CONTAINERTYPE, kMFTranscodeContainerType_MPEG4);
         if (SUCCEEDED(hr)) hr = g_mf.pMFCreateSinkWriterFromURL(path_.c_str(), nullptr, attr, &writer_);
 
@@ -323,12 +339,13 @@ private:
         if (SUCCEEDED(hr)) {
             vOut->SetGUID(kMF_MT_MAJOR_TYPE, kMFMediaType_Video);
             vOut->SetGUID(kMF_MT_SUBTYPE, kMFVideoFormat_H264);
-            uint64_t br = std::clamp<uint64_t>((uint64_t)w_ * h_ * (uint64_t)fps_ / 5ULL, 6000000ULL, 24000000ULL);
+            uint64_t br = std::clamp<uint64_t>((uint64_t)w_ * h_ * (uint64_t)fps_ / 5ULL, 6000000ULL, 40000000ULL);
             SetAttrU32(vOut, kMF_MT_AVG_BITRATE, (UINT32)br);
             SetAttrU32(vOut, kMF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
             SetAttrU64Pair(vOut, kMF_MT_FRAME_SIZE, (UINT32)w_, (UINT32)h_);
             SetAttrU64Pair(vOut, kMF_MT_FRAME_RATE, (UINT32)fps_, 1);
             SetAttrU64Pair(vOut, kMF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+            TagBt709(vOut);
             if (highProfile) SetAttrU32(vOut, kMF_MT_MPEG2_PROFILE, 100 /*High*/);
             hr = writer_->AddStream(vOut, &vStream_);
         }
@@ -342,6 +359,7 @@ private:
             SetAttrU64Pair(vIn, kMF_MT_FRAME_SIZE, (UINT32)w_, (UINT32)h_);
             SetAttrU64Pair(vIn, kMF_MT_FRAME_RATE, (UINT32)fps_, 1);
             SetAttrU64Pair(vIn, kMF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+            if (nv12) TagBt709(vIn);
             SetAttrU32(vIn, kMF_MT_DEFAULT_STRIDE, (UINT32)(nv12 ? w_ : w_ * 4));
             hr = writer_->SetInputMediaType(vStream_, vIn, nullptr);
         }
@@ -394,7 +412,7 @@ private:
     bool hasAudio_ = false, useNv12_ = true;
     IMFSinkWriter* writer_ = nullptr;
     DWORD vStream_ = (DWORD)-1, aStream_ = (DWORD)-1;
-    uint64_t bytesApprox_ = 0;
+    IMFMediaBuffer* last_ = nullptr;
 };
 
 // Standard uncompressed RIFF AVI writer (24-bit BGR bottom-up + optional 48kHz 16-bit PCM)
@@ -413,7 +431,12 @@ public:
     }
 
     bool WriteVideo(const uint32_t* bgra, int64_t /*pts*/, int64_t /*dur*/, std::wstring& err) override {
-        if (HitSizeCeiling()) { err = L"AVI 文件接近 4GB 上限"; return false; }
+        if (!bgra) {
+            // Zero-length chunk = "show previous frame"; a full frame every 2 s keeps seeking usable
+            if (++repeats_ % (fps_ * 2)) return WriteChunk("00db", 0, nullptr, 0, err) && (++vFrames_, true);
+            return WriteChunk("00db", 0x10, rowBuf_.data(), frameBytes_, err) && (++vFrames_, true);
+        }
+        repeats_ = 0;
         for (int y = 0; y < h_; y++) {
             const uint32_t* s = bgra + (size_t)(h_ - 1 - y) * w_;
             BYTE* d = rowBuf_.data() + (size_t)y * stride_;
@@ -429,7 +452,6 @@ public:
 
     bool WriteAudio(const int16_t* pcm, int frames, int64_t /*pts*/, std::wstring& err) override {
         if (!hasAudio_ || frames <= 0) return true;
-        if (HitSizeCeiling()) { err = L"AVI 文件接近 4GB 上限"; return false; }
         uint32_t bytes = (uint32_t)(frames * 4);
         if (!WriteChunk("01wb", 0, pcm, bytes, err)) return false;
         aSamples_ += (uint32_t)frames;
@@ -453,7 +475,7 @@ public:
         return ok;
     }
 
-    uint64_t BytesWritten() const override { return pos_; }
+    uint64_t BytesWritten() const { return pos_; }
     bool HitSizeCeiling() const override {
         return pos_ + frameBytes_ + idx_.size() * 16 + 1048576ULL > 0xD8000000ULL;
     }
@@ -577,6 +599,7 @@ private:
     std::wstring path_;
     int w_ = 0, h_ = 0, fps_ = 30, stride_ = 0;
     uint32_t frameBytes_ = 0, vFrames_ = 0, aSamples_ = 0;
+    int repeats_ = 0;
     bool hasAudio_ = false;
     uint64_t pos_ = 0, offAvihFrames_ = 0, offVStrhLen_ = 0, offAStrhLen_ = 0, offMoviSize_ = 0, moviFourccOff_ = 0;
     std::vector<BYTE> rowBuf_;
@@ -871,11 +894,12 @@ struct RecSession {
 
     int mode = 0; // 0 full, 1 win, 2 reg
     RECT srcRc{};
+    HWND target = nullptr;                 // window recording: follow this window
+    std::atomic<LONG> curX{0}, curY{0};    // current top-left of the captured area
     int outW = 0, outH = 0, fps = 30;
     bool lossless = false;
     bool wantSys = true, wantMic = false;
     bool mainWasVisible = false;
-    std::wstring outPath;
 
     // Timing (short lock only)
     std::mutex timeMx;
@@ -905,8 +929,12 @@ struct RecSession {
 struct RecResult {
     bool ok = false;
     int reason = 0;
-    std::wstring path, err, warn;
+    std::wstring err, warn;
+    struct Part { std::wstring path; int sec; };
+    std::vector<Part> parts;               // more than one only for long lossless AVI recordings
     int durationSec = 0;
+    int frames = 0;
+    double gpuShare = 0, grabMs = 0;
     ::Image firstFrame;
     bool restoreMain = false;
 };
@@ -916,6 +944,8 @@ struct RecResult {
 static std::atomic<RecState> g_recState{RecState::Idle};
 static std::unique_ptr<RecSession> g_rec;
 static std::wstring g_lastRecPathForTest;
+static int g_lastFrames = 0;
+static double g_lastGpu = 0, g_lastGrabMs = 0;
 
 static uint64_t Elapsed100ns(RecSession* r) {
     std::lock_guard<std::mutex> lk(r->timeMx);
@@ -930,7 +960,7 @@ static void DrawBarToGraphics(Graphics& gr, int W, int H, float s, int sec, bool
     gr.SetCompositingQuality(CompositingQualityHighSpeed);
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
     gr.SetPixelOffsetMode(PixelOffsetModeHalf);
-    gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    gr.SetTextRenderingHint(gfx::TextHint(s));
 
     RectF pill;
     if (opaqueRgn) {
@@ -1056,7 +1086,7 @@ static LRESULT CALLBACK RecFrameProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 Graphics gr(mdc);
                 gr.SetCompositingQuality(CompositingQualityHighSpeed);
                 gr.SetSmoothingMode(SmoothingModeAntiAlias);
-                gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+                gr.SetTextRenderingHint(gfx::TextHint(r->s));
                 float s = r->s;
                 if (r->mode != 0) {
                     gr.Clear(gfx::C(0xFF3B30));
@@ -1240,6 +1270,16 @@ static LRESULT CALLBACK RecBarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_TIMER:
         if (w == 1) UpdateBarLayered(r);
+        else if (w == 2) {  // keep border and drawing layers glued to the recorded window
+            int x = r->curX, y = r->curY;
+            const UINT f = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            RECT wr;
+            if (GetWindowRect(r->hFrame, &wr) && (wr.left != x - r->frameBorderW || wr.top != y - r->frameBorderW)) {
+                SetWindowPos(r->hFrame, nullptr, x - r->frameBorderW, y - r->frameBorderW, 0, 0, f);
+                SetWindowPos(r->hDraw, nullptr, x, y, 0, 0, f);
+                SetWindowPos(r->hPenCatch, nullptr, x, y, 0, 0, f);
+            }
+        }
         return 0;
     case WM_MOUSEMOVE: {
         POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -1398,6 +1438,7 @@ static void CreateLiveRecWindows(RecSession* r) {
     UpdateWindow(r->hBar);
     ExcludeFromCapture(r->hBar, true);
     SetTimer(r->hBar, 1, 250, nullptr);
+    if (r->target) SetTimer(r->hBar, 2, 15, nullptr);
 
     // Ensure DWM commits WDA_EXCLUDEFROMCAPTURE before RecorderThread captures frame #0
     DwmFlush();
@@ -1410,7 +1451,7 @@ static void DestroyLiveRecWindows(RecSession* r) {
     HWND hf = r->hFrame;    r->hFrame = nullptr;
     HWND hd = r->hDraw;     r->hDraw = nullptr;
     HWND hp = r->hPenCatch; r->hPenCatch = nullptr;
-    if (hb) { KillTimer(hb, 1); DestroyWindow(hb); }
+    if (hb) { KillTimer(hb, 1); KillTimer(hb, 2); DestroyWindow(hb); }
     if (hf) DestroyWindow(hf);
     if (hd) DestroyWindow(hd);
     if (hp) DestroyWindow(hp);
@@ -1419,232 +1460,280 @@ static void DestroyLiveRecWindows(RecSession* r) {
 // =====================================================================================
 // Recording Worker Thread
 // =====================================================================================
-static void DrawCursorOnDc(HDC dc, RECT srcRc) {
-    CURSORINFO ci = {};
-    ci.cbSize = sizeof(ci);
-    if (!GetCursorInfo(&ci) || !(ci.flags & CURSOR_SHOWING)) return;
+static void UnionInto(RECT& a, const RECT& b) {
+    if (IsRectEmpty(&a)) a = b;
+    else if (!IsRectEmpty(&b)) UnionRect(&a, &a, &b);
+}
+
+// Draws the cursor and returns the touched area
+static RECT DrawCursorOnDc(HDC dc, POINT org, const CURSORINFO& ci) {
     ICONINFO ii = {};
-    if (!GetIconInfo(ci.hCursor, &ii)) return;
-    int x = ci.ptScreenPos.x - srcRc.left - (int)ii.xHotspot;
-    int y = ci.ptScreenPos.y - srcRc.top - (int)ii.yHotspot;
+    if (!(ci.flags & CURSOR_SHOWING) || !GetIconInfo(ci.hCursor, &ii)) return {};
+    BITMAP bm = {};
+    GetObjectW(ii.hbmMask, sizeof(bm), &bm);
+    int x = ci.ptScreenPos.x - org.x - (int)ii.xHotspot;
+    int y = ci.ptScreenPos.y - org.y - (int)ii.yHotspot;
     DrawIconEx(dc, x, y, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
     if (ii.hbmMask) DeleteObject(ii.hbmMask);
     if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    return {x, y, x + bm.bmWidth, y + bm.bmHeight};
 }
 
-static void DrawLiveStrokesOnDc(HDC dc, RecSession* r) {
+static RECT DrawLiveStrokesOnDc(HDC dc, RecSession* r, size_t& points) {
     std::lock_guard<std::mutex> lk(r->strokesMx);
-    if (r->strokes.empty() && (!r->drawingNow || r->curStroke.pts.size() < 2)) return;
+    points = 0;
+    RECT area{};
+    if (r->strokes.empty() && (!r->drawingNow || r->curStroke.pts.size() < 2)) return area;
     int pw = std::max(2, (int)std::lround(3.f * r->s));
     LOGBRUSH lb = {BS_SOLID, RGB(0xFF, 0x3B, 0x30), 0};
     HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, (DWORD)pw, &lb, 0, nullptr);
-    if (!pen) return;
+    if (!pen) return area;
     HGDIOBJ old = SelectObject(dc, pen);
-    for (const auto& st : r->strokes) {
-        if (st.pts.size() >= 2) Polyline(dc, st.pts.data(), (int)st.pts.size());
-    }
-    if (r->drawingNow && r->curStroke.pts.size() >= 2) {
-        Polyline(dc, r->curStroke.pts.data(), (int)r->curStroke.pts.size());
-    }
+    auto draw = [&](const RecStroke& st) {
+        if (st.pts.size() < 2) return;
+        Polyline(dc, st.pts.data(), (int)st.pts.size());
+        points += st.pts.size();
+        for (const POINT& p : st.pts) UnionInto(area, {p.x - pw, p.y - pw, p.x + pw + 1, p.y + pw + 1});
+    };
+    for (const auto& st : r->strokes) draw(st);
+    if (r->drawingNow) draw(r->curStroke);
     SelectObject(dc, old);
     DeleteObject(pen);
+    return area;
 }
 
-static void RecorderThread(RecSession* r) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+static bool WindowFrameRect(HWND h, RECT& r) {
+    return IsWindow(h) && !IsIconic(h) && SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)));
+}
 
-    auto res = std::make_unique<RecResult>();
-    res->restoreMain = r->mainWasVisible;
+// The picker only reports a rectangle: find the top-most window that has exactly this frame
+static HWND FindWindowByFrame(const RECT& rc) {
+    struct Ctx { RECT rc, virt; HWND found; } c = {rc, VirtualScreenRect(), nullptr};
+    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+        auto& c = *(Ctx*)lp;
+        RECT r;
+        int cloaked = 0;
+        if (!IsWindowVisible(h) || !WindowFrameRect(h, r)) return TRUE;
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        IntersectRect(&r, &r, &c.virt);
+        if (cloaked || !EqualRect(&r, &c.rc)) return TRUE;
+        c.found = h;
+        return FALSE;
+    }, (LPARAM)&c);
+    return c.found;
+}
 
-    AudioSource sysSrc, micSrc;
-    std::wstring warn;
-    if (r->wantSys) {
-        std::wstring w;
-        if (!sysSrc.Start(true, &r->paused, w)) warn += w + L" ";
+// Sleep() only has ~15 ms resolution by default, far too coarse for 60 fps
+struct PreciseTimer {
+    HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /*HIGH_RESOLUTION, Win10 1803+*/, TIMER_ALL_ACCESS);
+    ~PreciseTimer() { if (h) CloseHandle(h); }
+    void Wait(uint64_t t100ns) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)std::max<uint64_t>(1, t100ns);
+        if (h && SetWaitableTimer(h, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(h, 100);
+        else Sleep((DWORD)std::max<uint64_t>(1, t100ns / 10000));
     }
-    if (r->wantMic) {
-        std::wstring w;
-        if (!micSrc.Start(false, &r->paused, w)) warn += w + L" ";
-    }
-    bool hasAudio = sysSrc.Active() || micSrc.Active();
-    if (!warn.empty()) PostToast(warn + L"（仍将继续录制）", true);
+};
 
-    std::wstring deskErr, err;
-    std::wstring desk = DesktopDir(&deskErr);
-    if (desk.empty()) {
-        sysSrc.Stop(); micSrc.Stop();
-        res->ok = false; res->err = deskErr;
-        if (!PostMessageW(g.main, WM_APP_REC_DONE, 0, (LPARAM)res.release())) {}
-        CoUninitialize();
-        return;
+static std::unique_ptr<IRecWriter> OpenWriter(RecSession* r, const std::wstring& dir, const std::wstring& base, bool hasAudio,
+                                              std::wstring& path, std::wstring& err) {
+    HANDLE f = INVALID_HANDLE_VALUE;
+    if (!CreateUniqueFile(dir, base, r->lossless ? L".avi" : L".mp4", path, f, err)) {
+        err = L"无法在保存目录创建视频文件：" + err;
+        return nullptr;
     }
-
-    HANDLE hAvi = INVALID_HANDLE_VALUE;
-    std::wstring base = L"Lumina 录屏 " + TimeStampName();
-    std::wstring ext = r->lossless ? L".avi" : L".mp4";
-    if (!CreateUniqueFile(desk, base, ext, r->outPath, hAvi, err)) {
-        sysSrc.Stop(); micSrc.Stop();
-        res->ok = false; res->err = L"无法在桌面创建视频文件：" + err;
-        if (!PostMessageW(g.main, WM_APP_REC_DONE, 0, (LPARAM)res.release())) {}
-        CoUninitialize();
-        return;
-    }
-    res->path = r->outPath;
-
-    std::unique_ptr<IRecWriter> writer;
     if (r->lossless) {
-        auto* aw = new AviLosslessWriter();
-        if (!aw->Init(hAvi, r->outPath, r->outW, r->outH, r->fps, hasAudio, err)) {
-            delete aw;
-            sysSrc.Stop(); micSrc.Stop();
-            res->ok = false; res->err = err;
-            if (!PostMessageW(g.main, WM_APP_REC_DONE, 0, (LPARAM)res.release())) {}
-            CoUninitialize();
-            return;
-        }
-        writer.reset(aw);
+        auto aw = std::make_unique<AviLosslessWriter>();
+        if (aw->Init(f, path, r->outW, r->outH, r->fps, hasAudio, err)) return aw;
     } else {
-        CloseHandle(hAvi);
-        hAvi = INVALID_HANDLE_VALUE;
-        auto* mw = new MfMp4Writer();
-        std::wstring mfWarn;
-        if (!mw->Init(r->outPath, r->outW, r->outH, r->fps, hasAudio, err, &mfWarn)) {
-            delete mw;
-            sysSrc.Stop(); micSrc.Stop();
-            res->ok = false; res->err = err;
-            if (!PostMessageW(g.main, WM_APP_REC_DONE, 0, (LPARAM)res.release())) {}
-            CoUninitialize();
-            return;
+        CloseHandle(f);
+        auto mw = std::make_unique<MfMp4Writer>();
+        std::wstring warn;
+        if (mw->Init(path, r->outW, r->outH, r->fps, hasAudio, err, &warn)) {
+            if (!warn.empty()) PostToast(warn, true);
+            return mw;
         }
-        if (!mfWarn.empty()) PostToast(mfWarn, true);
-        writer.reset(mw);
     }
+    return nullptr;
+}
 
-    int srcW = r->srcRc.right - r->srcRc.left;
-    int srcH = r->srcRc.bottom - r->srcRc.top;
-    HDC sdc = GetDC(nullptr);
-    HDC mdc = CreateCompatibleDC(sdc);
+static void RecordLoop(RecSession* r, RecResult* res) {
+    AudioSource sysSrc, micSrc;
+    auto startSrc = [&](AudioSource& a, bool loopback) {
+        std::wstring w;
+        if (!a.Start(loopback, &r->paused, w)) res->warn += w + L" ";
+    };
+    if (r->wantSys) startSrc(sysSrc, true);
+    if (r->wantMic) startSrc(micSrc, false);
+    struct StopAudio { AudioSource &a, &b; ~StopAudio() { a.Stop(); b.Stop(); } } stopAudio{sysSrc, micSrc};
+    const bool hasAudio = sysSrc.Active() || micSrc.Active();
+    if (!res->warn.empty()) PostToast(res->warn + L"（仍将继续录制）", true);
+
+    const std::wstring dir = SaveDir(&res->err);
+    if (dir.empty()) return;
+    const std::wstring base = L"Lumina 录屏 " + TimeStampName();
+    std::wstring path;
+    auto writer = OpenWriter(r, dir, base, hasAudio, path, res->err);
+    if (!writer) return;
+
+    const int srcW = r->srcRc.right - r->srcRc.left, srcH = r->srcRc.bottom - r->srcRc.top;
+    const RECT virt = VirtualScreenRect();
+    POINT org = {r->srcRc.left, r->srcRc.top};
+    HDC mdc = CreateCompatibleDC(nullptr);
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
     bi.bmiHeader.biWidth = srcW; bi.bmiHeader.biHeight = -srcH;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    uint32_t* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(mdc, &bi, DIB_RGB_COLORS, (void**)&bits, nullptr, 0);
     HGDIOBJ oldBmp = SelectObject(mdc, bmp);
+    ScreenGrabber grab(srcW, srcH);
+    PreciseTimer timer;
 
-    std::vector<uint32_t> outBuf((size_t)r->outW * r->outH);
-    const uint64_t frameDur100ns = 10000000ULL / (uint64_t)r->fps;
-    const uint64_t chunkSamples = 960; // 20ms @ 48kHz
-    std::vector<float> sysBuf(chunkSamples * 2), micBuf(chunkSamples * 2);
-    std::vector<int16_t> mixPcm(chunkSamples * 2);
+    const bool scaled = srcW != r->outW || srcH != r->outH;
+    std::vector<uint32_t> outBuf(scaled ? (size_t)r->outW * r->outH : 0);
+    const uint64_t fps = (uint64_t)r->fps, frameDur = 10000000ULL / fps;
+    const uint64_t chunk = 960;  // 20ms @ 48kHz
+    std::vector<float> sysBuf(chunk * 2), micBuf(chunk * 2);
+    std::vector<int16_t> pcm(chunk * 2);
 
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
     {
         std::lock_guard<std::mutex> lk(r->timeMx);
         r->startQpc = NowQpc100ns();
     }
 
-    uint64_t nextVideoPts = 0;
-    uint64_t emittedAudioSamples = 0;
-    uint64_t lastDiskCheck = 0;
-    bool writeOk = true;
+    // Frames live on a fixed grid (slot n is shown at n / fps), so lateness never accumulates.
+    uint64_t slot = 0, partSlot = 0, audioOut = 0, partAudio = 0, lastDisk = 0, grabTime = 0, gpuFrames = 0;
+    RECT overlay{};           // where cursor and strokes were drawn on the last frame
+    CURSORINFO lastCur{};
+    size_t lastPoints = 0;
+    bool writeOk = true, drewCursor = false;
 
-    while (!r->stopSignal) {
-        if (r->paused) {
-            Sleep(15);
+    auto closePart = [&]() {
+        std::wstring e;
+        bool ok = writer->Finalize(e);
+        writer.reset();
+        if (slot == partSlot) { DeleteFileW(path.c_str()); return ok; }
+        // Even when finalising failed the data stays on disk: never throw a recording away
+        res->parts.push_back({path, std::max(1, (int)((slot - partSlot) / fps))});
+        if (!ok && res->err.empty()) res->err = e;
+        return ok;
+    };
+
+    auto pumpAudio = [&](uint64_t el) {
+        uint64_t target = el * 48000ULL / 10000000ULL;
+        while (hasAudio && writeOk && audioOut + chunk <= target) {
+            if (sysSrc.Active()) sysSrc.Pop((int)chunk, sysBuf.data());
+            else std::fill(sysBuf.begin(), sysBuf.end(), 0.f);
+            if (micSrc.Active()) micSrc.Pop((int)chunk, micBuf.data());
+            if (!micSrc.Active() || r->micMuted) std::fill(micBuf.begin(), micBuf.end(), 0.f);
+            for (size_t i = 0; i < pcm.size(); i++)
+                pcm[i] = (int16_t)std::lround(std::clamp(sysBuf[i] + micBuf[i], -1.f, 1.f) * 32767.f);
+            writeOk = writer->WriteAudio(pcm.data(), (int)chunk, (int64_t)((audioOut - partAudio) * 10000000ULL / 48000ULL), res->err);
+            audioOut += chunk;
+        }
+    };
+
+    while (!r->stopSignal && writeOk) {
+        if (r->paused) { Sleep(15); continue; }
+        uint64_t el = Elapsed100ns(r);
+        pumpAudio(el);
+        if (!writeOk) break;
+        uint64_t due = el * fps / 10000000ULL;
+        if (due < slot) {
+            timer.Wait(std::min<uint64_t>(100000, slot * 10000000ULL / fps - el + 1));
             continue;
         }
-        uint64_t el = Elapsed100ns(r);
 
-        if (hasAudio) {
-            uint64_t targetSamples = (el * 48000ULL) / 10000000ULL;
-            while (emittedAudioSamples + chunkSamples <= targetSamples && !r->stopSignal && !r->paused) {
-                if (sysSrc.Active()) sysSrc.Pop((int)chunkSamples, sysBuf.data());
-                else memset(sysBuf.data(), 0, sysBuf.size() * sizeof(float));
-
-                if (micSrc.Active() && !r->micMuted) micSrc.Pop((int)chunkSamples, micBuf.data());
-                else memset(micBuf.data(), 0, micBuf.size() * sizeof(float));
-
-                for (size_t i = 0; i < chunkSamples * 2; i++) {
-                    float m = std::clamp(sysBuf[i] + micBuf[i], -1.0f, 1.0f);
-                    mixPcm[i] = (int16_t)std::lround(m * 32767.f);
-                }
-                int64_t apts = (int64_t)(emittedAudioSamples * 10000000ULL / 48000ULL);
-                if (!writer->WriteAudio(mixPcm.data(), (int)chunkSamples, apts, err)) {
-                    writeOk = false;
-                    r->stopReason = 2;
-                    break;
-                }
-                emittedAudioSamples += chunkSamples;
-            }
-            if (!writeOk) break;
+        if (writer->HitSizeCeiling()) {  // long lossless recording: continue seamlessly in a new file
+            if (!closePart()) { writeOk = false; break; }
+            writer = OpenWriter(r, dir, base, hasAudio, path, res->err);
+            if (!writer) { writeOk = false; break; }
+            partSlot = slot = due;
+            partAudio = audioOut;
+            lastPoints = SIZE_MAX;  // a new file must start with a full picture
         }
 
-        if (el >= nextVideoPts) {
-            // Use SRCCOPY without CAPTUREBLT: 3-5x faster under Win10/11 DWM & eliminates cursor flicker
-            if (BitBlt(mdc, 0, 0, srcW, srcH, sdc, r->srcRc.left, r->srcRc.top, SRCCOPY)) {
-                DrawLiveStrokesOnDc(mdc, r);
-                DrawCursorOnDc(mdc, r->srcRc);
-                GdiFlush();
-                const uint32_t* srcPx = (const uint32_t*)bits;
-                ScaleBgraFast(srcPx, srcW, srcH, outBuf.data(), r->outW, r->outH);
+        RECT wr;
+        if (r->target && WindowFrameRect(r->target, wr)) {
+            org.x = std::clamp<LONG>(wr.left, virt.left, std::max<LONG>(virt.left, virt.right - srcW));
+            org.y = std::clamp<LONG>(wr.top, virt.top, std::max<LONG>(virt.top, virt.bottom - srcH));
+            r->curX = org.x;
+            r->curY = org.y;
+        }
+        uint64_t t0 = NowQpc100ns();
+        auto got = grab.Grab(org, bits);
+        grabTime += NowQpc100ns() - t0;
+        gpuFrames += grab.UsingGpu();
 
-                if (res->firstFrame.empty()) {
-                    res->firstFrame.w = r->outW;
-                    res->firstFrame.h = r->outH;
-                    res->firstFrame.px.resize(outBuf.size());
-                    for (size_t i = 0; i < outBuf.size(); i++) res->firstFrame.px[i] = outBuf[i] | 0xFF000000u;
-                }
-                if (!writer->WriteVideo(outBuf.data(), (int64_t)el, (int64_t)frameDur100ns, err)) {
-                    writeOk = false;
-                    r->stopReason = 2;
-                    break;
-                }
+        CURSORINFO ci = {};
+        ci.cbSize = sizeof(ci);
+        GetCursorInfo(&ci);
+        size_t points = 0;
+        {
+            std::lock_guard<std::mutex> lk(r->strokesMx);
+            for (const auto& st : r->strokes) points += st.pts.size();
+            if (r->drawingNow && r->curStroke.pts.size() >= 2) points += r->curStroke.pts.size();
+        }
+        bool same = got == ScreenGrabber::Same && points == lastPoints && ci.hCursor == lastCur.hCursor && ci.flags == lastCur.flags &&
+                    (!drewCursor || (ci.ptScreenPos.x == lastCur.ptScreenPos.x && ci.ptScreenPos.y == lastCur.ptScreenPos.y));
+        const uint32_t* px = nullptr;  // nullptr = repeat previous frame
+        if (!same && (got != ScreenGrabber::Fail || slot == partSlot)) {
+            if (got == ScreenGrabber::Same) grab.Restore(bits, overlay);
+            overlay = DrawLiveStrokesOnDc(mdc, r, lastPoints);
+            UnionInto(overlay, DrawCursorOnDc(mdc, org, ci));
+            GdiFlush();
+            lastCur = ci;
+            drewCursor = true;
+            if (scaled) ScaleBgraFast(bits, srcW, srcH, outBuf.data(), r->outW, r->outH);
+            px = scaled ? outBuf.data() : bits;
+            if (res->firstFrame.empty()) {
+                res->firstFrame.w = r->outW;
+                res->firstFrame.h = r->outH;
+                res->firstFrame.px.assign(px, px + (size_t)r->outW * r->outH);
+                for (auto& p : res->firstFrame.px) p |= 0xFF000000u;
             }
-            nextVideoPts = el + frameDur100ns;
+        }
+        // AVI has no timestamps: fill slots we were too late for, so picture and sound stay in sync
+        if (r->lossless && slot > partSlot)
+            for (; writeOk && slot < due; slot++) writeOk = writer->WriteVideo(nullptr, 0, 0, res->err);
+        if (writeOk) writeOk = writer->WriteVideo(px, (int64_t)((due - partSlot) * 10000000ULL / fps), (int64_t)frameDur, res->err);
+        if (writeOk) { slot = due + 1; res->frames++; }
 
-            if (writer->HitSizeCeiling()) {
-                r->stopReason = 3;
-                PostMessageW(g.main, WM_APP_REC_STOPREQ, 3, 0);
+        if (el - lastDisk >= 5000000ULL) {
+            lastDisk = el;
+            ULARGE_INTEGER avail{};
+            if (GetDiskFreeSpaceExW(dir.c_str(), &avail, nullptr, nullptr) &&
+                avail.QuadPart < (r->lossless ? (2048ULL << 20) : (300ULL << 20))) {
+                r->stopReason = 1;
+                PostMessageW(g.main, WM_APP_REC_STOPREQ, 1, 0);
                 break;
             }
-            if (el - lastDiskCheck >= 10000000ULL) {
-                lastDiskCheck = el;
-                ULARGE_INTEGER freeAvail{};
-                if (GetDiskFreeSpaceExW(desk.c_str(), &freeAvail, nullptr, nullptr)) {
-                    uint64_t minFree = r->lossless ? (512ULL << 20) : (150ULL << 20);
-                    if (freeAvail.QuadPart < minFree) {
-                        r->stopReason = 1;
-                        PostMessageW(g.main, WM_APP_REC_STOPREQ, 1, 0);
-                        break;
-                    }
-                }
-            }
-        } else {
-            uint64_t waitMs = std::min<uint64_t>(8, (nextVideoPts - el) / 10000ULL);
-            Sleep((DWORD)std::max<uint64_t>(1, waitMs));
         }
     }
+    if (writeOk && writer) pumpAudio(Elapsed100ns(r));
+    SetThreadExecutionState(ES_CONTINUOUS);
 
-    uint64_t finalEl = Elapsed100ns(r);
-    res->durationSec = std::max(1, (int)(finalEl / 10000000ULL));
-    sysSrc.Stop();
-    micSrc.Stop();
-
+    if (!writeOk) r->stopReason = 2;
+    res->durationSec = std::max(1, (int)(slot / fps));
+    res->grabMs = res->frames ? grabTime / 10000.0 / res->frames : 0;
+    res->gpuShare = res->frames ? (double)gpuFrames / res->frames : 0;
+    bool finOk = !writer || closePart();
+    res->ok = !res->parts.empty();
+    if (!finOk) r->stopReason = 2;
     SelectObject(mdc, oldBmp);
     DeleteObject(bmp);
     DeleteDC(mdc);
-    ReleaseDC(nullptr, sdc);
+}
 
-    std::wstring finErr;
-    bool finOk = writer->Finalize(finErr);
-    res->ok = writeOk && finOk;
-    if (!res->ok) res->err = !err.empty() ? err : finErr;
+static void RecorderThread(RecSession* r) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    auto res = std::make_unique<RecResult>();
+    res->restoreMain = r->mainWasVisible;
+    RecordLoop(r, res.get());
     res->reason = r->stopReason.load();
-    res->warn = warn;
-
-    if (!PostMessageW(g.main, WM_APP_REC_DONE, 0, (LPARAM)res.release())) {
-        // Window already destroyed during shutdown
-    }
+    if (PostMessageW(g.main, WM_APP_REC_DONE, 0, (LPARAM)res.get())) res.release();
     CoUninitialize();
 }
 
@@ -1683,6 +1772,9 @@ static void BeginRecordRect(int mode, RECT rc, bool mainWasVis) {
     auto r = std::make_unique<RecSession>();
     r->mode = mode;
     r->srcRc = rc;
+    r->curX = rc.left;
+    r->curY = rc.top;
+    if (mode == 1) r->target = FindWindowByFrame(rc);
     r->fps = g.s.fps;
     r->lossless = (g.s.quality == 1);
     r->wantSys = g.s.sysAudio;
@@ -1783,26 +1875,29 @@ void OnRecDone(LPARAM lp) {
     if (res) {
         std::wstring toastMsg;
         bool toastWarn = false;
-        if (res->ok && !res->path.empty()) {
-            g_lastRecPathForTest = res->path;
-            LibItem it;
-            it.type = 1;
-            it.path = res->path;
-            it.time = FileTimeNow();
-            it.duration = res->durationSec;
-            if (!res->firstFrame.empty()) SaveThumb(res->firstFrame, it);
-            LibAdd(it);
-
-            size_t sl = res->path.find_last_of(L'\\');
-            std::wstring name = (sl == std::wstring::npos) ? res->path : res->path.substr(sl + 1);
-            std::wstring prefix = (res->reason == 1) ? L"磁盘空间偏低已自动停止，已保存："
-                                : (res->reason == 3) ? L"达到 AVI 单文件体积上限已保存："
-                                                     : L"录屏已保存到桌面 · ";
-            toastMsg = Fmt(L"%s%s（%02d:%02d）", prefix.c_str(), name.c_str(),
-                           res->durationSec / 60, res->durationSec % 60);
+        if (res->ok) {
+            const std::wstring& path = res->parts.front().path;
+            g_lastRecPathForTest = path;
+            g_lastFrames = res->frames; g_lastGpu = res->gpuShare; g_lastGrabMs = res->grabMs;
+            std::wstring thumb;
+            for (const auto& part : res->parts) {
+                LibItem it;
+                it.type = 1;
+                it.path = part.path;
+                it.time = FileTimeNow();
+                it.duration = part.sec;
+                it.thumb = thumb;
+                if (thumb.empty() && !res->firstFrame.empty()) { SaveThumb(res->firstFrame, it); thumb = it.thumb; }
+                LibAdd(it);
+            }
+            std::wstring name = path.substr(path.find_last_of(L'\\') + 1);
+            if (res->parts.size() > 1) name += Fmt(L" 等 %d 段", (int)res->parts.size());
+            std::wstring prefix = (res->reason == 1) ? L"磁盘空间不足，已停止并保存："
+                                : (res->reason == 2) ? L"录制中断（" + res->err + L"），已保留："
+                                                     : L"录屏已保存 · ";
+            toastMsg = Fmt(L"%s%s（%02d:%02d）", prefix.c_str(), name.c_str(), res->durationSec / 60, res->durationSec % 60);
             toastWarn = (res->reason != 0);
         } else {
-            if (!res->path.empty()) DeleteFileW(res->path.c_str());
             toastMsg = L"录屏失败：" + (res->err.empty() ? L"未知错误" : res->err);
             toastWarn = true;
         }
@@ -1817,6 +1912,35 @@ void OnRecDone(LPARAM lp) {
 // =====================================================================================
 // Self-test & Floating Bar Visual Preview
 // =====================================================================================
+#ifdef LUMINA_TEST
+bool BenchRecord(const std::wstring& dir, int mode, int seconds, std::wstring& log) {
+    if (!CreateMainWindow(SW_HIDE)) return false;
+    HWND page = nullptr;
+    if (mode == 1) {
+        page = CreateTestPage();
+        BeginRecordRect(1, {300, 200, 1200, 1000}, false);
+    } else RecordStart(0, CapSource::Button);
+    int step = 0;
+    uint64_t end = GetTickCount64() + seconds * 1000, give = end + 15000;
+    MSG msg;
+    while (GetRecState() != RecState::Idle && GetTickCount64() < give) {
+        if (mode == 2 && GetTickCount64() >= end) {  // sign-out: Windows kills the process right after this returns
+            SendMessageW(g.main, WM_ENDSESSION, TRUE, 0);
+            TerminateProcess(GetCurrentProcess(), 77);
+        }
+        if (GetTickCount64() >= end && GetRecState() == RecState::Recording) RecordStop(0);
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        if (page && ++step > 100 && step < 300)  // drag the recorded window around
+            SetWindowPos(page, nullptr, 300 + (step - 100) * 4, 200 + (step - 100), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Sleep(5);
+    }
+    if (page) DestroyWindow(page);
+    log += Fmt(L"frames=%d (%.1f fps) gpu=%.0f%% grab=%.1f ms\n", g_lastFrames, g_lastFrames / (double)seconds, g_lastGpu * 100, g_lastGrabMs);
+    g.quitting = true;
+    DestroyWindow(g.main);
+    return g_lastFrames > 0;
+}
+
 void RecRenderBarPreview(const std::wstring& outPath) {
     const int W = 320, H = 88;
     Bitmap bmp(W, H, PixelFormat32bppARGB);
@@ -1934,8 +2058,10 @@ bool SelfTestEncode(const std::wstring& dir, bool lossless, std::wstring& log) {
         return true;
     }
 }
+#endif
 
 // End-to-end live recording lifecycle test (catches UI-thread deadlocks & pause/resume/stop bugs!)
+#ifdef LUMINA_TEST
 bool SelfTestRecLifecycle(const std::wstring& dir, std::wstring& log) {
     Settings saved = g.s;
     g.s.quality = 1; // Lossless AVI works everywhere including Wine
@@ -2022,3 +2148,4 @@ bool SelfTestRecLifecycle(const std::wstring& dir, std::wstring& log) {
     g.s = saved;
     return ok;
 }
+#endif

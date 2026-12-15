@@ -1,4 +1,4 @@
-// 拾屏 — drawing helpers: rounded shapes, fast soft shadows, cached 24×24 line icons, text
+// Lumina — drawing helpers: rounded shapes, fast soft shadows, cached 24×24 line icons, text
 #include "app.h"
 
 namespace gfx {
@@ -24,39 +24,80 @@ void FillRound(Graphics& g, RectF r, float rad, const Color& c) {
     g.FillPath(&b, &p);
 }
 
-// Fast 3-layer soft shadow matching Apple's layered elevation with minimal CPU overdraw
+// Real blurred shadow: alpha is computed once from the rounded-box distance field into a small
+// 9-slice tile, then stretched. Smoother than stacked translucent rectangles, and cheaper to draw.
+struct ShadowTile { std::unique_ptr<Bitmap> bmp; int c; };
+static std::map<std::pair<int, int>, ShadowTile> g_shadows;  // (radius, blur) px
+
+static const ShadowTile& GetShadow(int rad, int blur) {
+    ShadowTile& t = g_shadows[{rad, blur}];
+    if (t.bmp) return t;
+    t.c = rad + blur * 2;  // corner size: outside margin (blur) + curved part fading inwards
+    int n = t.c * 2 + 2;
+    t.bmp.reset(new Bitmap(n, n, PixelFormat32bppPARGB));
+    BitmapData bd;
+    Rect all(0, 0, n, n);
+    if (t.bmp->LockBits(&all, ImageLockModeWrite, PixelFormat32bppPARGB, &bd) != Ok) return t;
+    float half = n / 2.f - blur;
+    for (int y = 0; y < n; y++) {
+        auto* row = (uint32_t*)((BYTE*)bd.Scan0 + (ptrdiff_t)y * bd.Stride);
+        for (int x = 0; x < n; x++) {
+            float qx = fabsf(x + 0.5f - n / 2.f) - half + rad, qy = fabsf(y + 0.5f - n / 2.f) - half + rad;
+            float ox = std::max(qx, 0.f), oy = std::max(qy, 0.f);
+            float d = sqrtf(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.f) - rad;
+            float v = std::clamp(0.5f - d / (2.f * blur), 0.f, 1.f);
+            v = v * v * (3 - 2 * v);
+            row[x] = (uint32_t)std::lround(v * 255) << 24;
+        }
+    }
+    t.bmp->UnlockBits(&bd);
+    return t;
+}
+
+static void SoftShadow(Graphics& g, RectF r, float rad, float blurF, float dy, float alpha) {
+    int blur = std::max(1, (int)std::lround(blurF));
+    int x = (int)std::lround(r.X) - blur, y = (int)std::lround(r.Y + dy) - blur;
+    int w = (int)std::lround(r.Width) + blur * 2, h = (int)std::lround(r.Height) + blur * 2;
+    int ri = std::min((int)std::lround(rad), std::min(w, h) / 2 - blur * 2);
+    if (ri < 0) { blur = std::max(1, std::min(w, h) / 6); ri = 0; }
+    const ShadowTile& t = GetShadow(ri, blur);
+    int c = std::min(t.c, std::min(w, h) / 2);
+    ColorMatrix cm = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, alpha, 0}, {0, 0, 0, 0, 1}}};
+    ImageAttributes ia;
+    ia.SetColorMatrix(&cm);
+    GraphicsState st = g.Save();
+    g.SetInterpolationMode(InterpolationModeNearestNeighbor);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    int n = t.c * 2 + 2;
+    int dx[4] = {x, x + c, x + w - c, x + w}, dy4[4] = {y, y + c, y + h - c, y + h};
+    int s0[3] = {0, t.c, n - c}, sl[3] = {c, 2, c};
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++) {
+            Rect dst(dx[i], dy4[j], dx[i + 1] - dx[i], dy4[j + 1] - dy4[j]);
+            if (dst.Width > 0 && dst.Height > 0)
+                g.DrawImage(t.bmp.get(), dst, s0[i], s0[j], sl[i], sl[j], UnitPixel, &ia);
+        }
+    g.Restore(st);
+}
+
+static void Hairline(Graphics& g, RectF r, float rad, int a) {
+    GraphicsPath p;
+    RoundRectPath(p, RectF(r.X - 0.5f, r.Y - 0.5f, r.Width + 1, r.Height + 1), rad + 0.5f);
+    Pen pen(Color((BYTE)a, 0, 0, 0), 1.f);
+    g.DrawPath(&pen, &p);
+}
+
 void Shadow(Graphics& g, RectF r, float rad, float scale) {
     float s = std::max(0.75f, scale);
-    struct Layer { float dy, spread; BYTE a; };
-    static const Layer layers[3] = {
-        {13.f, 11.f, 6},
-        {6.f,  4.f,  9},
-        {1.f,  0.5f, 11},
-    };
-    for (const auto& l : layers) {
-        float sp = l.spread * s;
-        RectF q(r.X - sp, r.Y + l.dy * s - sp * 0.45f, r.Width + sp * 2, r.Height + sp * 1.45f);
-        FillRound(g, q, rad + sp * 0.6f, Color(l.a, 0, 0, 0));
-    }
-    GraphicsPath p;
-    RectF q(r.X - 0.5f, r.Y - 0.5f, r.Width + 1, r.Height + 1);
-    RoundRectPath(p, q, rad + 0.5f);
-    Pen pen(Color(10, 0, 0, 0), 1.f);
-    g.DrawPath(&pen, &p);
+    SoftShadow(g, r, rad, 22 * s, 8 * s, 0.075f);
+    SoftShadow(g, r, rad, 3 * s, 1 * s, 0.05f);
+    Hairline(g, r, rad, 10);
 }
 
 void ShadowSmall(Graphics& g, RectF r, float rad, float scale) {
     float s = std::max(0.75f, scale);
-    struct Layer { float dy, spread; BYTE a; };
-    static const Layer layers[2] = {
-        {6.f, 5.f, 9},
-        {1.f, 0.5f, 13},
-    };
-    for (const auto& l : layers) {
-        float sp = l.spread * s;
-        RectF q(r.X - sp, r.Y + l.dy * s - sp * 0.4f, r.Width + sp * 2, r.Height + sp * 1.3f);
-        FillRound(g, q, rad + sp * 0.5f, Color(l.a, 0, 0, 0));
-    }
+    SoftShadow(g, r, rad, 9 * s, 3 * s, 0.10f);
+    Hairline(g, r, rad, 9);
 }
 
 // ---- icon mini path language (24×24 grid) ----
@@ -282,6 +323,18 @@ void Text(Graphics& g, const std::wstring& s, float x, float y, float px, int we
         g.DrawString(ch, 1, f, PointF(x, y), Typo(), &b);
         x += adv[i] + tracking * px;
     }
+}
+
+// Grid-fitting keeps text crisp at 100 %, but distorts stroke weights once the display is scaled
+TextRenderingHint TextHint(float scale) {
+    return scale >= 1.2f ? TextRenderingHintAntiAlias : TextRenderingHintAntiAliasGridFit;
+}
+
+void ReleaseCaches() {
+    g_shadows.clear();
+    g_iconCache.clear();
+    g_fonts.clear();
+    g_family.reset();
 }
 
 }  // namespace gfx

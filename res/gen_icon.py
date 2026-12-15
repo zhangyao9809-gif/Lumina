@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Windows-native multi-size app.ico (32bpp DIB for <=128px, PNG for 256px) from res/icon_master.png."""
+"""Build Windows-native multi-size app.ico (32bpp DIB for <=48px, PNG above) from res/icon_master.png."""
 import io
 import os
 import struct
@@ -59,7 +59,7 @@ def write_ico(master: Image.Image, path: str) -> None:
             )
             r2, g2, b2 = rgb.split()
             im = Image.merge("RGBA", (r2, g2, b2, a))
-        if sz >= 256:
+        if sz >= 64:  # PNG entries are fine since Vista and far smaller
             buf = io.BytesIO()
             im.save(buf, format="PNG", optimize=True)
             frames.append((sz, buf.getvalue()))

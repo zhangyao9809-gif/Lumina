@@ -1,4 +1,4 @@
-// 拾屏 — utilities: strings, paths, PNG, clipboard, settings, library, toast
+// Lumina — utilities: strings, paths, PNG, clipboard, settings, library, toast
 #include "app.h"
 #include <cstdarg>
 #include <cstdio>
@@ -60,12 +60,24 @@ static std::wstring KnownDir(REFKNOWNFOLDERID id) {
     if (p) CoTaskMemFree(p);
     return r;
 }
+std::wstring SaveDir(std::wstring* err) {
+    if (!g.s.saveDir.empty()) {
+        DWORD a = GetFileAttributesW(g.s.saveDir.c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return g.s.saveDir;
+    }
+    return DesktopDir(err);
+}
 std::wstring AppDataDir() {
+    if (!g.testDir.empty()) return g.testDir;
     std::wstring d = KnownDir(FOLDERID_RoamingAppData) + L"\\Lumina";
     CreateDirectoryW(d.c_str(), nullptr);
     return d;
 }
 std::wstring ThumbDir() {
+    if (!g.testDir.empty()) {
+        CreateDirectoryW((g.testDir + L"\\thumbs").c_str(), nullptr);
+        return g.testDir + L"\\thumbs";
+    }
     std::wstring d = KnownDir(FOLDERID_LocalAppData) + L"\\Lumina";
     CreateDirectoryW(d.c_str(), nullptr);
     d += L"\\thumbs";
@@ -171,15 +183,15 @@ static bool WriteAll(HANDLE h, const std::vector<BYTE>& data, std::wstring& err)
     return true;
 }
 
-bool SaveImagePngToDesktop(const Image& img, std::wstring& outPath, std::wstring& err) {
+bool SaveImagePng(const Image& img, std::wstring& outPath, std::wstring& err) {
     std::vector<BYTE> png;
     if (!EncodePng(img, png, err)) return false;
     std::wstring derr;
-    std::wstring dir = DesktopDir(&derr);
+    std::wstring dir = SaveDir(&derr);
     if (dir.empty()) { err = derr; return false; }
     HANDLE h;
     if (!CreateUniqueFile(dir, L"Lumina 截图 " + TimeStampName(), L".png", outPath, h, err)) {
-        err = L"无法在桌面创建文件：" + err;
+        err = L"无法在保存目录创建文件：" + err;
         return false;
     }
     bool ok = WriteAll(h, png, err);
@@ -491,7 +503,7 @@ static LRESULT CALLBACK ToastProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             Graphics gg(mdc);
             gg.SetCompositingQuality(CompositingQualityHighSpeed);
             gg.SetSmoothingMode(SmoothingModeAntiAlias);
-            gg.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            gg.SetTextRenderingHint(gfx::TextHint(g_toastScale));
             gg.Clear(Color(255, 29, 29, 31));
             float s = g_toastScale;
             GraphicsPath bp;
@@ -560,7 +572,11 @@ void PostToast(const std::wstring& text, bool error) {
 
 // ---------------- auto-start (HKCU\...\Run) ----------------
 static constexpr const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#ifdef LUMINA_TEST
+static constexpr const wchar_t* kRunVal = L"Lumina.SelfTest";  // never touch the real entry
+#else
 static constexpr const wchar_t* kRunVal = L"Lumina";
+#endif
 
 bool GetAutoStartEnabled() {
     HKEY hk = nullptr;
@@ -625,6 +641,28 @@ void PresetHotkeys(bool classic) {
     g.s.hk[HK_PAUSE]   = {CA, 'P'};
 }
 
+// The ini file is ANSI, so the folder (any Unicode path) is kept in its own UTF-8 file
+static std::wstring SaveDirFile() { return AppDataDir() + L"\\save_dir.txt"; }
+static std::wstring LoadSaveDir() {
+    HANDLE h = CreateFileW(SaveDirFile().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return L"";
+    char buf[4096];
+    DWORD rd = 0;
+    ReadFile(h, buf, sizeof(buf), &rd, nullptr);
+    CloseHandle(h);
+    return U8ToW(std::string(buf, rd));
+}
+static void StoreSaveDir() {
+    if (g.s.saveDir == LoadSaveDir()) return;
+    if (g.s.saveDir.empty()) { DeleteFileW(SaveDirFile().c_str()); return; }
+    std::string u8 = WToU8(g.s.saveDir);
+    HANDLE h = CreateFileW(SaveDirFile().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD wr = 0;
+    WriteFile(h, u8.data(), (DWORD)u8.size(), &wr, nullptr);
+    CloseHandle(h);
+}
+
 void LoadSettings() {
     PresetHotkeys(false);
     for (int i = 0; i < HK_COUNT; i++) {
@@ -633,7 +671,6 @@ void LoadSettings() {
     }
     g.s.sysAudio = IniInt(L"record", L"sysAudio", 1) != 0;
     g.s.mic = IniInt(L"record", L"mic", 0) != 0;
-    g.s.cam = false;
     g.s.quality = std::clamp(IniInt(L"record", L"quality", 0), 0, 1);
     g.s.resolution = std::clamp(IniInt(L"record", L"resolution", 0), 0, 2);
     g.s.fps = IniInt(L"record", L"fps", 30) == 60 ? 60 : 30;
@@ -641,6 +678,8 @@ void LoadSettings() {
     g.s.closeToTray = IniInt(L"general", L"closeToTray", 1) != 0;
     g.s.trayHintShown = IniInt(L"general", L"trayHintShown", 0) != 0;
     g.s.autoStart = GetAutoStartEnabled();
+    g.s.autoSave = IniInt(L"general", L"autoSave", 0) != 0;
+    g.s.saveDir = LoadSaveDir();
 }
 void SaveSettings() {
     for (int i = 0; i < HK_COUNT; i++) IniSet(L"hotkeys", kHkKeys[i], (int)((g.s.hk[i].mods << 16) | g.s.hk[i].vk));
@@ -652,6 +691,8 @@ void SaveSettings() {
     IniSet(L"record", L"mode", g.s.recMode);
     IniSet(L"general", L"closeToTray", g.s.closeToTray);
     IniSet(L"general", L"trayHintShown", g.s.trayHintShown);
+    IniSet(L"general", L"autoSave", g.s.autoSave);
+    StoreSaveDir();
 }
 
 // ---------------- library ----------------
@@ -728,7 +769,6 @@ void RegisterHotkeys(bool includePause) {
     UnregisterHotkeys();
     for (int i = 0; i < HK_COUNT; i++) {
         g.hkOk[i] = false;
-        if (i == HK_SCROLL) continue;  // feature not yet available: do not steal the combination
         if (i == HK_PAUSE && !includePause) continue;
         const HotkeyDef& d = g.s.hk[i];
         if (!d.vk) continue;
@@ -761,7 +801,6 @@ std::wstring HotkeyText(const HotkeyDef& d) {
 std::wstring HotkeyStatusText(int id) {
     const HotkeyDef& d = g.s.hk[id];
     if (!d.vk) return L"未设置快捷键";
-    if (id == HK_SCROLL) return HotkeyText(d);
     if (id == HK_PAUSE) return HotkeyText(d);
     if (!g.hkOk[id]) return HotkeyText(d) + L"（被占用，未生效）";
     return HotkeyText(d);

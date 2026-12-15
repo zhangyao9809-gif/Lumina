@@ -1,50 +1,51 @@
 #!/usr/bin/env bash
+# Builds release/Lumina.exe + portable zip. Works on Linux (mingw-w64 cross compiler) and on
+# Windows in Git Bash / MSYS2 with any GCC 13+ mingw-w64 toolchain (e.g. WinLibs) on PATH.
+#   bash build.sh          release build
+#   bash build.sh test     release/LuminaTest.exe with --selftest / --render-ui / --bench-* switches
 set -euo pipefail
+cd "$(dirname "$0")"
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-REL="/home/antigravity/release"
-BUILD="$ROOT/build"
+OUT="${OUT:-release}"
+BUILD=build
+PREFIX=""
+if command -v x86_64-w64-mingw32-g++-posix >/dev/null; then CXX=x86_64-w64-mingw32-g++-posix; PREFIX=x86_64-w64-mingw32-
+elif [[ "$(uname -s)" == Linux ]]; then CXX=x86_64-w64-mingw32-g++; PREFIX=x86_64-w64-mingw32-
+else CXX=g++; fi
 
-mkdir -p "$BUILD" "$REL"
+NAME=Lumina
+DEFS=(-DNDEBUG)
+if [[ "${1:-}" == test ]]; then NAME=LuminaTest; DEFS=(-DLUMINA_TEST); BUILD=build/test; fi
+mkdir -p "$BUILD" "$OUT"
 
-python3 "$ROOT/res/gen_icon.py"
-x86_64-w64-mingw32-windres -i "$ROOT/res/app.rc" -o "$BUILD/app.res" -O coff --codepage=65001
+"${PREFIX}windres" -i res/app.rc -o "$BUILD/app.res" -O coff --codepage=65001
 
-CXXFLAGS=(
-  -std=c++20 -O2 -DNDEBUG
-  -Wall -Wextra -Wno-unused-parameter
-  -D_UNICODE -DUNICODE
-  -ffunction-sections -fdata-sections
-)
+# Some toolchains inject their own manifest, which clashes with app.manifest: shadow it with an empty object
+echo | "$CXX" -x c -c - -o "$BUILD/default-manifest.o"
 
+CXXFLAGS=(-std=c++20 -D_UNICODE -DUNICODE "${DEFS[@]}" -Wall -Wextra -Wno-unused-parameter
+          -Wno-missing-field-initializers -ffunction-sections -fdata-sections -fno-rtti -fmerge-all-constants)
 OBJS=()
-for src in "$ROOT"/src/*.cpp; do
+PIDS=()
+for src in src/*.cpp; do
   base="$(basename "${src%.cpp}")"
-  obj="$BUILD/${base}.o"
-  echo "[CXX] $base.cpp"
-  x86_64-w64-mingw32-g++-posix "${CXXFLAGS[@]}" -c "$src" -o "$obj"
-  OBJS+=("$obj")
+  # Pixel loops need speed; UI code is optimised for size
+  case "$base" in recorder|capture|util|scroll) opt=-O2 ;; *) opt=-Os ;; esac
+  echo "[CXX] $base.cpp ($opt)"
+  "$CXX" "${CXXFLAGS[@]}" $opt -c "$src" -o "$BUILD/$base.o" & PIDS+=($!)
+  OBJS+=("$BUILD/$base.o")
 done
+for p in "${PIDS[@]}"; do wait "$p"; done
 
-echo "[LD]  Lumina.exe"
-x86_64-w64-mingw32-g++-posix \
-  -mwindows -municode \
-  -static -static-libgcc -static-libstdc++ \
-  -Wl,--gc-sections -Wl,-s \
-  "${OBJS[@]}" "$BUILD/app.res" \
-  -o "$REL/Lumina.exe" \
-  -lgdiplus -lole32 -loleaut32 -luuid -lwindowscodecs \
-  -ldwmapi -lshcore -lshell32 -lcomctl32 -lcomdlg32 -limm32 \
-  -lpropsys -lksuser -lgdi32 -luser32 -ladvapi32
+echo "[LD]  $NAME.exe"
+"$CXX" -B"$BUILD/" -mwindows -municode -static -Wl,--gc-sections -Wl,-s "${OBJS[@]}" "$BUILD/app.res" -o "$OUT/$NAME.exe" \
+  -lgdiplus -lole32 -loleaut32 -luuid -lwindowscodecs -ldwmapi -lshcore -lshell32 -lcomctl32 -lcomdlg32 \
+  -limm32 -lpropsys -lksuser -lgdi32 -luser32 -ladvapi32
+ls -l "$OUT/$NAME.exe"
 
-x86_64-w64-mingw32-strip "$REL/Lumina.exe"
-
-(
-  cd "$REL"
-  rm -f "拾屏.exe" "拾屏-win64-portable.zip" "Lumina-win64-portable.zip"
-  zip -q -9 "Lumina-win64-portable.zip" "Lumina.exe"
-)
-
-echo "=== Built Artifacts ==="
-ls -lh "$REL/Lumina.exe" "$REL/Lumina-win64-portable.zip"
-sha256sum "$REL/Lumina.exe" "$REL/Lumina-win64-portable.zip"
+if [[ "$NAME" == Lumina ]]; then
+  PY=python3; command -v python3 >/dev/null && python3 -c '' 2>/dev/null || PY=python
+  "$PY" -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1],"w",zipfile.ZIP_DEFLATED,compresslevel=9).write(sys.argv[2],"Lumina.exe")' \
+    "$OUT/Lumina-win64-portable.zip" "$OUT/Lumina.exe"
+  (cd "$OUT" && sha256sum Lumina.exe Lumina-win64-portable.zip)
+fi

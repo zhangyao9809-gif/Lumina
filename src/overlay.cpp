@@ -1,4 +1,4 @@
-// 拾屏 — screenshot overlay: freeze, snapping (HWND + UI Automation), selection, annotation, output
+// Lumina — screenshot overlay: freeze, snapping (HWND + UI Automation), selection, annotation, output
 #include "app.h"
 #include <uiautomationclient.h>
 #include <imm.h>
@@ -334,6 +334,7 @@ enum DragKind { DK_NONE, DK_NEWSEL, DK_MOVE, DK_RESIZE, DK_DRAW, DK_BTN };
 struct Overlay {
     HWND hwnd = nullptr;
     bool pick = false, windowOnly = false;
+    const wchar_t* startLabel = L"";
     CapSource src = CapSource::Button;
     std::function<void(bool, RECT)> pickCb;
     MainState ms;
@@ -367,7 +368,7 @@ struct Overlay {
 };
 static Overlay* g_ov = nullptr;
 
-bool OverlayActive() { return g_ov != nullptr; }
+bool OverlayActive() { return g_ov != nullptr || ScrollShotActive(); }
 
 static POINT ToClient(POINT sp) { return {sp.x - g_ov->virt.left, sp.y - g_ov->virt.top}; }
 static RECT ToClient(RECT r) { return Offset(r, -g_ov->virt.left, -g_ov->virt.top); }
@@ -412,10 +413,11 @@ static RECT ShapeRect(const Shape& sh) {
     return {(LONG)std::floor(x0), (LONG)std::floor(y0), (LONG)std::ceil(x1), (LONG)std::ceil(y1)};
 }
 
+static std::map<int, std::unique_ptr<Font>> g_annoFonts;
+void OverlayReleaseCaches() { g_annoFonts.clear(); }
 static Font* AnnoFont(float px) {
-    static std::map<int, std::unique_ptr<Font>> cache;
     int k = (int)std::lround(px);
-    auto& f = cache[k];
+    auto& f = g_annoFonts[k];
     if (!f) {
         FontFamily ff(g.fontFamily.c_str());
         if (ff.GetLastStatus() == Ok && ff.IsAvailable())
@@ -590,10 +592,10 @@ static const wchar_t* BtnTip(int id) {
     case B_UNDO: return L"撤销  Ctrl+Z";
     case B_PIN: return L"贴到屏幕  F3";
     case B_COPY: return L"复制到剪贴板  Ctrl+C";
-    case B_SAVE: return L"保存到桌面  Ctrl+S";
+    case B_SAVE: return L"保存为文件  Ctrl+S";
     case B_DONE: return L"复制到剪贴板  Enter";
     case B_CANCEL: return L"取消  Esc";
-    case B_START: return L"开始录制  Enter";
+    case B_START: return g_ov ? g_ov->startLabel : L"";
     default: if (id >= B_C0 && id <= B_C4) return kColorNames[id - B_C0];
     }
     return L"";
@@ -699,7 +701,7 @@ static void DrawToolbar(Graphics& gr, Overlay* o) {
         } else if (b.id == B_DONE || b.id == B_START) {
             uint32_t c = b.id == B_DONE ? (hov ? 0x0077ED : 0x0071E3) : (hov ? 0xE30016 : 0xD70015);
             gfx::FillRound(gr, r, r.Height / 2, gfx::C(c));
-            gfx::Text(gr, b.id == B_DONE ? L"完成" : L"开始录制", r.X + r.Width / 2, r.Y + (r.Height - 14 * s * 1.32f) / 2,
+            gfx::Text(gr, b.id == B_DONE ? L"完成" : o->startLabel, r.X + r.Width / 2, r.Y + (r.Height - 14 * s * 1.32f) / 2,
                       14 * s, 600, Color(255, 255, 255, 255), 1);
         } else if (b.id == B_CANCEL) {
             gfx::FillRound(gr, r, r.Height / 2,
@@ -769,7 +771,7 @@ static void Render(Overlay* o, RECT clip) {
     gr.SetClip(Rect(clip.left, clip.top, RW(clip), RH(clip)));
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
     gr.SetPixelOffsetMode(PixelOffsetModeHalf);
-    gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    gr.SetTextRenderingHint(gfx::TextHint(o->s));
     float s = o->s;
     if (o->st == OvState::Edit) {
         Region rg(Rect(o->sel.left, o->sel.top, RW(o->sel), RH(o->sel)));
@@ -907,28 +909,28 @@ static ::Image BuildOutput(Overlay* o, RECT r, bool withShapes) {
     return img;
 }
 
-// action: 0 = done (copy+save), 1 = copy only, 2 = save only
-static void DoOutput(const ::Image& img, int action, RECT screenRc, std::wstring* savedPathOut = nullptr) {
+void OutputImage(const ::Image& img, int action, RECT screenRc, std::wstring* savedPathOut) {
+    if (action == 1 && g.s.autoSave) action = 0;
     bool wantCopy = action == 0 || action == 1, wantSave = action == 0 || action == 2;
     std::wstring cerr, serr, path;
     ClipErr ce = ClipErr::Ok;
     bool saved = false;
     if (wantCopy) ce = CopyImageToClipboard(img, cerr);
-    if (wantSave) saved = SaveImagePngToDesktop(img, path, serr);
+    if (wantSave) saved = SaveImagePng(img, path, serr);
     if (savedPathOut) *savedPathOut = path;
     size_t sl = path.find_last_of(L'\\');
     std::wstring name = (sl == std::wstring::npos) ? path : path.substr(sl + 1);
     std::wstring dims = Fmt(L"%d×%d", img.w, img.h);
     if (wantCopy && wantSave) {
-        if (ce == ClipErr::Ok && saved) ShowToast(L"已复制到剪贴板，并保存到桌面 · " + dims, false, &screenRc);
-        else if (saved) ShowToast(L"已保存到桌面，但复制失败：" + cerr, true, &screenRc);
+        if (ce == ClipErr::Ok && saved) ShowToast(L"已复制并保存 · " + name, false, &screenRc);
+        else if (saved) ShowToast(L"已保存文件，但复制失败：" + cerr, true, &screenRc);
         else if (ce == ClipErr::Ok) ShowToast(L"已复制到剪贴板，但保存失败：" + serr, true, &screenRc);
         else ShowToast(L"截图未能输出：复制失败（" + cerr + L"），保存失败（" + serr + L"）", true, &screenRc);
     } else if (wantCopy) {
         if (ce == ClipErr::Ok) ShowToast(L"已复制到剪贴板 · " + dims + L"，可在目标应用中按 Ctrl+V 粘贴", false, &screenRc);
         else ShowToast(L"复制失败：" + cerr, true, &screenRc);
     } else {
-        if (saved) ShowToast(L"已保存到桌面 · " + name, false, &screenRc);
+        if (saved) ShowToast(L"已保存 · " + name, false, &screenRc);
         else ShowToast(L"保存失败：" + serr, true, &screenRc);
     }
     if (saved) {
@@ -978,7 +980,7 @@ static void Finish(Overlay* o, int action, bool quick) {
         PinCreate(img, scr);
         return;
     }
-    DoOutput(img, action, scr);
+    OutputImage(img, action, scr);
 }
 
 static void Cancel(Overlay* o) {
@@ -1309,7 +1311,8 @@ static LRESULT CALLBACK OverlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-static bool StartOverlay(bool pick, bool windowOnly, CapSource src, std::function<void(bool, RECT)> cb) {
+static bool StartOverlay(bool pick, bool windowOnly, CapSource src, std::function<void(bool, RECT)> cb,
+                         const wchar_t* startLabel = L"") {
     if (g_ov || g.captureActive) return false;
     g.captureActive = true;
     static bool reg = false;
@@ -1324,7 +1327,7 @@ static bool StartOverlay(bool pick, bool windowOnly, CapSource src, std::functio
         reg = true;
     }
     auto* o = new Overlay();
-    o->pick = pick; o->windowOnly = windowOnly; o->src = src; o->pickCb = cb;
+    o->pick = pick; o->windowOnly = windowOnly; o->src = src; o->pickCb = cb; o->startLabel = startLabel;
     o->ms = BeginHideMain(src, pick);
     o->virt = VirtualScreenRect();
     o->vw = RW(o->virt); o->vh = RH(o->virt);
@@ -1389,19 +1392,20 @@ void StartScreenshot(CapMode mode, CapSource src) {
         RestoreMain(ms, false);
         g.captureActive = false;
         if (!ok) { ShowToast(L"全屏截图失败：无法抓取屏幕", true); return; }
-        DoOutput(img, 1, mon);
+        OutputImage(img, 1, mon);
         return;
     }
     StartOverlay(false, mode == CapMode::Window, src, nullptr);
 }
 
-void StartPick(bool windowOnly, CapSource src, std::function<void(bool, RECT)> cb) {
-    if (!StartOverlay(true, windowOnly, src, cb)) return;
+void StartPick(bool windowOnly, CapSource src, std::function<void(bool, RECT)> cb, const wchar_t* startLabel) {
+    StartOverlay(true, windowOnly, src, cb, startLabel);
 }
 
 // =====================================================================================
 // Self-test for screenshot compositing, mosaic occlusion, lossless PNG, and Copy/Save/Done isolation
 // =====================================================================================
+#ifdef LUMINA_TEST
 static int CountPngInDir(const std::wstring& dir) {
     WIN32_FIND_DATAW fd{};
     HANDLE fh = FindFirstFileW((dir + L"\\*.png").c_str(), &fd);
@@ -1579,7 +1583,7 @@ bool OverlaySelfTest(const std::wstring& outDir, std::wstring& log) {
 
     // 3. Strict Copy / Save / Done isolation
     std::wstring deskErr;
-    std::wstring desk = DesktopDir(&deskErr);
+    std::wstring desk = SaveDir(&deskErr);
     if (desk.empty()) { log += L"[FAIL] DesktopDir: " + deskErr + L"\n"; cleanup(); return false; }
     CreateDirectoryW(desk.c_str(), nullptr);
 
@@ -1601,7 +1605,7 @@ bool OverlaySelfTest(const std::wstring& outDir, std::wstring& log) {
     if (!SetClipText(g.main, L"KEEP_CLIPBOARD_INTACT")) { log += L"[FAIL] SetClipText failed\n"; cleanup(); return false; }
     deskBefore = CountPngInDir(desk);
     std::wstring saved1;
-    if (!SaveImagePngToDesktop(out, saved1, err)) { log += L"[FAIL] SaveImagePngToDesktop: " + err + L"\n"; cleanup(); return false; }
+    if (!SaveImagePng(out, saved1, err)) { log += L"[FAIL] SaveImagePng: " + err + L"\n"; cleanup(); return false; }
     int deskAfterSave = CountPngInDir(desk);
     std::wstring clipNow;
     bool clipOk = ReadClipText(g.main, clipNow) && clipNow == L"KEEP_CLIPBOARD_INTACT" && !IsClipboardFormatAvailable(cfPng);
@@ -1623,7 +1627,7 @@ bool OverlaySelfTest(const std::wstring& outDir, std::wstring& log) {
     SetClipText(g.main, L"BEFORE_DONE");
     deskBefore = CountPngInDir(desk);
     std::wstring donePath;
-    DoOutput(out, 0, {0, 0, out.w, out.h}, &donePath);
+    OutputImage(out, 0, {0, 0, out.w, out.h}, &donePath);
     int deskAfterDone = CountPngInDir(desk);
     bool doneClip = ReadClipDibDims(g.main, cw, ch) && cw == out.w && ch == out.h && IsClipboardFormatAvailable(cfPng);
     auto recent = LibList(1);
@@ -1692,3 +1696,4 @@ void OverlayRenderToolbarPreview(const std::wstring& outPath) {
     std::wstring err;
     WritePngFile(img, outPath, err);
 }
+#endif

@@ -1,4 +1,4 @@
-// 拾屏 — main window, 400px recording settings drawer, library, settings, system tray
+// Lumina — main window, 400px recording settings drawer, library, settings, system tray
 #include "app.h"
 #include <map>
 
@@ -15,11 +15,11 @@ enum CtrlId {
     ID_TAB_SHOT, ID_TAB_REC,
     ID_CARD_REGION, ID_CARD_WINDOW, ID_CARD_FULL, ID_CARD_SCROLL,
     ID_CARD_REC_FULL, ID_CARD_REC_WIN, ID_CARD_REC_REG,
-    ID_QUICK_SYSAUDIO, ID_QUICK_MIC, ID_QUICK_CAM, ID_OPEN_DRAWER,
+    ID_QUICK_SYSAUDIO, ID_QUICK_MIC, ID_OPEN_DRAWER,
     ID_LINK_ALL, ID_EMPTY_ACTION,
     // Drawer controls (200..219)
     ID_DRW_CLOSE = 200, ID_DRW_MODE_FULL, ID_DRW_MODE_WIN, ID_DRW_MODE_REG,
-    ID_DRW_SYSAUDIO, ID_DRW_MIC, ID_DRW_CAM,
+    ID_DRW_SYSAUDIO, ID_DRW_MIC,
     ID_DRW_QUALITY, ID_DRW_RES, ID_DRW_FPS, ID_DRW_START,
     ID_DRW_BACKDROP, ID_DRW_PANEL,
     // Library view (300..319)
@@ -31,7 +31,7 @@ enum CtrlId {
     ID_SET_Q0 = 450, ID_SET_Q1,
     ID_SET_R0, ID_SET_R1, ID_SET_R2,
     ID_SET_F30, ID_SET_F60,
-    ID_SET_OPEN_DESK, ID_SET_TRAY, ID_SET_AUTOSTART,
+    ID_SET_OPEN_DESK, ID_SET_PICK_DIR, ID_SET_TRAY, ID_SET_AUTOSTART, ID_SET_AUTOSAVE,
     // Recent / library tiles (1000..1999, strictly disjoint from all other IDs)
     ID_REC_0 = 1000,
     ID_REC_MAX = 1999,
@@ -71,7 +71,7 @@ struct MainWin {
     float tabAnim = 0.f;      // 0 = shot, 1 = rec
     float drawerAnim = 0.f;   // 0 = closed, 1 = open
     float drwModeAnim = 0.f;  // 0..2
-    float swSysAnim = 1.f, swMicAnim = 0.f, swTrayAnim = 1.f, swAutoAnim = 0.f;
+    float swSysAnim = 1.f, swMicAnim = 0.f, swTrayAnim = 1.f, swAutoAnim = 0.f, swSaveAnim = 0.f;
     uint64_t lastQpc = 0;
     bool animTimer = false;
 
@@ -120,6 +120,7 @@ static void SyncAnimTargets(bool snap = false) {
         g_mw.swMicAnim = g.s.mic ? 1.f : 0.f;
         g_mw.swTrayAnim = g.s.closeToTray ? 1.f : 0.f;
         g_mw.swAutoAnim = g.s.autoStart ? 1.f : 0.f;
+        g_mw.swSaveAnim = g.s.autoSave ? 1.f : 0.f;
         return;
     }
     if (!g_mw.animTimer && g_mw.hwnd) {
@@ -270,7 +271,7 @@ static RECT ToClipRect(RectF r, float pad = 0.f) {
 }
 
 static void DrawActionCard(Graphics& gr, int id, RectF rc, gfx::Icon ic, const std::wstring& title,
-                           const std::wstring& sub, bool subWarn, bool badgeTodo, float s,
+                           const std::wstring& sub, bool subWarn, float s,
                            bool isRecCard = false, bool recActive = false) {
     bool hov = g_mw.hoverId == id && !g_mw.drawer;
     bool foc = g_mw.focusVisible && g_mw.focusId == id;
@@ -285,14 +286,6 @@ static void DrawActionCard(Graphics& gr, int id, RectF rc, gfx::Icon ic, const s
         gr.DrawPath(&pen, &bp);
     }
 
-    if (badgeTodo) {
-        std::wstring b = L"待开发";
-        float bw = gfx::TextWidth(gr, b, 11 * s, 500) + 14 * s, bh = 20 * s;
-        RectF br(r.X + r.Width - bw - 14 * s, r.Y + 14 * s, bw, bh);
-        gfx::FillRound(gr, br, bh / 2, Color(255, 242, 242, 247));
-        gfx::Text(gr, b, br.X + br.Width / 2, br.Y + (bh - 11 * s * 1.32f) / 2, 11 * s, 500, gfx::C(0x6E6E73), 1);
-    }
-
     float tileSz = 52 * s;
     float tx = r.X + (r.Width - tileSz) / 2;
     float ty = r.Y + 30 * s;
@@ -300,13 +293,11 @@ static void DrawActionCard(Graphics& gr, int id, RectF rc, gfx::Icon ic, const s
                  : isRecCard ? Color(255, 253, 242, 243)
                              : Color(255, 245, 245, 247);
     gfx::FillRound(gr, RectF(tx, ty, tileSz, tileSz), 14 * s, tileBg);
-    Color icCol = (badgeTodo) ? gfx::C(0x6E6E73)
-                : (recActive || isRecCard) ? gfx::C(0xD70015)
-                                           : gfx::C(0x1D1D1F);
+    Color icCol = (recActive || isRecCard) ? gfx::C(0xD70015) : hov ? gfx::C(0x0071E3) : gfx::C(0x1D1D1F);
     gfx::DrawIcon(gr, ic, tx + (tileSz - 24 * s) / 2, ty + (tileSz - 24 * s) / 2, 24 * s, icCol, 1.5f);
 
     gfx::Text(gr, title, r.X + r.Width / 2, ty + tileSz + 16 * s, 16 * s, 600,
-              badgeTodo ? gfx::C(0x6E6E73) : gfx::C(0x1D1D1F), 1);
+              gfx::C(0x1D1D1F), 1);
     gfx::Text(gr, sub, r.X + r.Width / 2, ty + tileSz + 42 * s, 12 * s, 400,
               subWarn ? gfx::C(0xFF3B30) : gfx::C(0x6E6E73), 1, 0, r.Width - 16 * s);
 
@@ -317,7 +308,7 @@ static void DrawActionCard(Graphics& gr, int id, RectF rc, gfx::Icon ic, const s
 // Layout + Painting
 // =====================================================================================
 static std::wstring QualityShortText() {
-    std::wstring q = g.s.quality == 1 ? L"无损 AVI" : L"高清近无损";
+    std::wstring q = g.s.quality == 1 ? L"无损 AVI" : L"高清 MP4";
     std::wstring res = g.s.resolution == 0 ? L"原画" : (g.s.resolution == 1 ? L"1080p" : L"720p");
     return Fmt(L"%s · %s · %d fps", q.c_str(), res.c_str(), g.s.fps);
 }
@@ -406,20 +397,19 @@ static void PaintHome(Graphics& gr, float W, float H, float s) {
         float gap = 18 * s;
         float cardW = (cw - gap * 3) / 4.f;
         float cardH = 162 * s;
-        struct CardDef { int id; gfx::Icon ic; const wchar_t* name; int hk; bool todo; };
+        struct CardDef { int id; gfx::Icon ic; const wchar_t* name; int hk; };
         CardDef defs[4] = {
-            {ID_CARD_REGION, gfx::I_REGION, L"区域", HK_REGION, false},
-            {ID_CARD_WINDOW, gfx::I_WINDOW, L"窗口", HK_WINDOW, false},
-            {ID_CARD_FULL, gfx::I_MONITOR, L"全屏", HK_FULL, false},
-            {ID_CARD_SCROLL, gfx::I_SCROLL, L"滚动长截图", HK_SCROLL, true},
+            {ID_CARD_REGION, gfx::I_REGION, L"区域", HK_REGION},
+            {ID_CARD_WINDOW, gfx::I_WINDOW, L"窗口", HK_WINDOW},
+            {ID_CARD_FULL, gfx::I_MONITOR, L"全屏", HK_FULL},
+            {ID_CARD_SCROLL, gfx::I_SCROLL, L"长截图", HK_SCROLL},
         };
         for (int i = 0; i < 4; i++) {
             RectF cr(x0 + i * (cardW + gap), y, cardW, cardH);
-            std::wstring sub = defs[i].todo ? L"暂未开放 · " + HotkeyText(g.s.hk[defs[i].hk])
-                                            : HotkeyStatusText(defs[i].hk);
-            bool warn = !defs[i].todo && g.s.hk[defs[i].hk].vk != 0 && !g.hkOk[defs[i].hk];
+            std::wstring sub = HotkeyStatusText(defs[i].hk);
+            bool warn = g.s.hk[defs[i].hk].vk != 0 && !g.hkOk[defs[i].hk];
             if (gr.IsVisible(RectF(cr.X - 20 * s, cr.Y - 10 * s, cr.Width + 40 * s, cr.Height + 36 * s)))
-                DrawActionCard(gr, defs[i].id, cr, defs[i].ic, defs[i].name, sub, warn, defs[i].todo, s);
+                DrawActionCard(gr, defs[i].id, cr, defs[i].ic, defs[i].name, sub, warn, s);
             else
                 AddHit(defs[i].id, cr, std::wstring(defs[i].name) + L" · " + sub);
         }
@@ -443,7 +433,7 @@ static void PaintHome(Graphics& gr, float W, float H, float s) {
             std::wstring sub = rec ? L"正在录制 · 点击停止" : HotkeyStatusText(cards[i].hk);
             bool warn = !rec && g.s.hk[cards[i].hk].vk != 0 && !g.hkOk[cards[i].hk];
             if (gr.IsVisible(RectF(cr.X - 20 * s, cr.Y - 10 * s, cr.Width + 40 * s, cr.Height + 36 * s)))
-                DrawActionCard(gr, cards[i].id, cr, cards[i].ic, cards[i].name, sub, warn, false, s,
+                DrawActionCard(gr, cards[i].id, cr, cards[i].ic, cards[i].name, sub, warn, s,
                                true, rec && g.s.recMode == cards[i].mode);
             else
                 AddHit(cards[i].id, cr, std::wstring(cards[i].name) + L" · " + sub);
@@ -475,13 +465,6 @@ static void PaintHome(Graphics& gr, float W, float H, float s) {
             DrawMicBars(gr, sx + 74 * s, cy - 7 * s, s, g_mw.micLevel, g.s.mic);
             float mSwX = sx + 98 * s;
             DrawSwitch(gr, mSwX, cy - 13 * s, s, g_mw.swMicAnim, true);
-            sx = mSwX + 64 * s;
-
-            // Camera (todo)
-            gfx::DrawIcon(gr, gfx::I_CAMERA, sx, cy - 10 * s, 20 * s, gfx::C(0x86868B));
-            gfx::Text(gr, L"摄像头", sx + 26 * s, cy - 9 * s, 13 * s, 500, gfx::C(0x6E6E73));
-            gfx::Text(gr, L"待开发", sx + 70 * s, cy - 8 * s, 11 * s, 500, gfx::C(0x86868B));
-            DrawSwitch(gr, sx + 112 * s, cy - 13 * s, s, 0.f, false);
 
             // Open 400px recording settings drawer
             std::wstring qLbl = QualityShortText() + L"  ·  详细设置";
@@ -497,10 +480,7 @@ static void PaintHome(Graphics& gr, float W, float H, float s) {
             float swX = sx + 86 * s;
             AddHit(ID_QUICK_SYSAUDIO, RectF(sx - 6 * s, y + 6 * s, 140 * s, barH - 12 * s), L"切换系统声音采集");
             sx = swX + 64 * s;
-            float mSwX = sx + 98 * s;
             AddHit(ID_QUICK_MIC, RectF(sx - 6 * s, y + 6 * s, 152 * s, barH - 12 * s), L"切换麦克风采集");
-            sx = mSwX + 64 * s;
-            AddHit(ID_QUICK_CAM, RectF(sx - 6 * s, y + 6 * s, 166 * s, barH - 12 * s), L"摄像头画中画将在后续版本支持");
             std::wstring qLbl = QualityShortText() + L"  ·  详细设置";
             float qw = gfx::TextWidth(gr, qLbl, 13 * s, 500) + 28 * s;
             RectF dRc(x0 + cw - qw - 14 * s, y + 10 * s, qw, barH - 20 * s);
@@ -530,7 +510,7 @@ static void PaintHome(Graphics& gr, float W, float H, float s) {
             Pen bp(Color(16, 0, 0, 0), 1.f);
             gr.DrawPath(&bp, &ep);
             gfx::Text(gr, L"暂无已保存的截图或录屏", cx, y + 34 * s, 15 * s, 600, gfx::C(0x1D1D1F), 1);
-            gfx::Text(gr, L"截图完成后默认复制到剪贴板，不占用桌面空间；手动「保存」或录屏文件会出现在这里。", cx, y + 60 * s, 13 * s, 400,
+            gfx::Text(gr, L"截图默认只复制到剪贴板。点「保存」、或在设置里打开「截图同时保存」后，会出现在这里。", cx, y + 60 * s, 13 * s, 400,
                       gfx::C(0x6E6E73), 1);
         } else {
             float tGap = 18 * s;
@@ -609,7 +589,7 @@ static void PaintDrawer(Graphics& gr, float W, float H, float s) {
 
     // iOS grouped list (matching image_3.png)
     float rowH = 54 * s;
-    int numRows = 5;
+    int numRows = 4;
     RectF listRc(x, y, iw, rowH * numRows);
     gfx::FillRound(gr, listRc, 16 * s, Color(255, 249, 249, 251));
     GraphicsPath lp;
@@ -638,24 +618,16 @@ static void PaintDrawer(Graphics& gr, float W, float H, float s) {
     AddHit(ID_DRW_MIC, RectF(x, ry, iw, rowH), L"录制默认麦克风输入");
     sep(2);
 
-    // Row 2: 摄像头 (待开发)
-    ry += rowH;
-    gfx::Text(gr, L"摄像头", x + 18 * s, ry + (rowH - 15 * s * 1.32f) / 2, 15 * s, 500, gfx::C(0x6E6E73));
-    gfx::Text(gr, L"待开发", swX - 48 * s, ry + (rowH - 12 * s * 1.32f) / 2, 12 * s, 500, gfx::C(0x86868B));
-    DrawSwitch(gr, swX, ry + (rowH - 26 * s) / 2, s, 0.f, false);
-    AddHit(ID_DRW_CAM, RectF(x, ry, iw, rowH), L"摄像头画中画将在后续版本支持");
-    sep(3);
-
-    // Row 3: 画质 (高清近无损 MP4 / 无损 AVI)
+    // Row 2: 画质 (高清 MP4 / 无损 AVI)
     ry += rowH;
     gfx::Text(gr, L"画质", x + 18 * s, ry + (rowH - 15 * s * 1.32f) / 2, 15 * s, 500, gfx::C(0x1D1D1F));
-    std::wstring qVal = g.s.quality == 1 ? L"无损 (RGB24 AVI)" : L"高清近无损 (MP4)";
+    std::wstring qVal = g.s.quality == 1 ? L"无损 (RGB24 AVI)" : L"高清 (MP4)";
     gfx::Text(gr, qVal, x + iw - 34 * s, ry + (rowH - 14 * s * 1.32f) / 2, 14 * s, 500, gfx::C(0x6E6E73), 2);
     gfx::DrawIcon(gr, gfx::I_CHEVRON, x + iw - 28 * s, ry + (rowH - 14 * s) / 2, 14 * s, gfx::C(0x86868B), 1.6f);
-    AddHit(ID_DRW_QUALITY, RectF(x, ry, iw, rowH), L"点击切换：高清近无损 (H.264 MP4) / 无损 (RGB24 AVI)");
-    sep(4);
+    AddHit(ID_DRW_QUALITY, RectF(x, ry, iw, rowH), L"点击切换：高清 (H.264 MP4) / 无损 (RGB24 AVI)");
+    sep(3);
 
-    // Row 4: 分辨率 · 帧率 (separate clickable halves so both are 1-click adjustable)
+    // Row 3: 分辨率 · 帧率 (separate clickable halves so both are 1-click adjustable)
     ry += rowH;
     gfx::Text(gr, L"分辨率", x + 18 * s, ry + (rowH - 15 * s * 1.32f) / 2, 15 * s, 500, gfx::C(0x1D1D1F));
     std::wstring resLbl = g.s.resolution == 0 ? L"原画" : (g.s.resolution == 1 ? L"1080p" : L"720p");
@@ -676,8 +648,8 @@ static void PaintDrawer(Graphics& gr, float W, float H, float s) {
 
     y += rowH * numRows + 12 * s;
     std::wstring note = g.s.quality == 1
-        ? L"无损：未压缩 RGB24 AVI + PCM（1080p30 约 180 MB/秒）"
-        : L"近无损：Windows 原生 H.264 + AAC MP4，小区域不放大";
+        ? L"无损：画面静止时占用很小，1080p 连续变化约 180 MB/秒"
+        : L"Windows 原生 H.264 + AAC 编码，小区域不放大";
     gfx::Text(gr, note, x + 4 * s, y, 12 * s, 400, gfx::C(0x6E6E73), 0, 0, iw - 8 * s);
 
     // Bottom red primary button + hotkey label
@@ -692,7 +664,7 @@ static void PaintDrawer(Graphics& gr, float W, float H, float s) {
     gfx::FillRound(gr, btnRc, btnH / 2, gfx::C(col));
     gfx::Text(gr, rec ? L"停止录制" : L"开始录制", btnRc.X + iw / 2,
               btnRc.Y + (btnH - 16 * s * 1.32f) / 2, 16 * s, 600, Color(255, 255, 255, 255), 1);
-    AddHit(ID_DRW_START, btnRc, rec ? L"结束录制并保存到桌面" : L"按当前参数开始录制");
+    AddHit(ID_DRW_START, btnRc, rec ? L"结束录制并保存" : L"按当前参数开始录制");
 
     int drwHk = (g.s.recMode == 1) ? HK_REC_WIN : (g.s.recMode == 2 ? HK_REC_REG : HK_RECORD);
     gfx::Text(gr, HotkeyStatusText(drwHk), x + iw / 2, by + btnH + 14 * s, 13 * s, 400,
@@ -716,12 +688,12 @@ static void PaintLibrary(Graphics& gr, float W, float H, float s) {
     y += 38 * s;
     gfx::Text(gr, Fmt(L"素材库（%d）", (int)g_mw.libAll.size()), x0, y, 32 * s, 700, gfx::C(0x1D1D1F));
 
-    std::wstring openTxt = L"打开桌面文件夹";
+    std::wstring openTxt = L"打开保存目录";
     float ow = gfx::TextWidth(gr, openTxt, 14 * s, 500) + 20 * s;
     RectF openRc(x0 + cw - ow, y + 6 * s, ow, 32 * s);
     if (g_mw.hoverId == ID_LIB_DESKTOP) gfx::FillRound(gr, openRc, 8 * s, Color(14, 0, 102, 204));
     gfx::Text(gr, openTxt, openRc.X + openRc.Width / 2, openRc.Y + 6 * s, 14 * s, 500, gfx::C(0x0066CC), 1);
-    AddHit(ID_LIB_DESKTOP, openRc, L"在文件资源管理器中打开桌面");
+    AddHit(ID_LIB_DESKTOP, openRc, L"在文件资源管理器中打开");
 
     y += 56 * s;
     if (g_mw.libAll.empty()) {
@@ -729,7 +701,7 @@ static void PaintLibrary(Graphics& gr, float W, float H, float s) {
         gfx::Shadow(gr, er, 24 * s, s);
         gfx::FillRound(gr, er, 24 * s, Color(255, 255, 255, 255));
         gfx::Text(gr, L"素材库还是空的", W / 2, y + 54 * s, 18 * s, 600, gfx::C(0x1D1D1F), 1);
-        gfx::Text(gr, L"点击截图「保存」或录屏结束后，保存到桌面的成品会同步记录到这里。", W / 2, y + 86 * s, 14 * s, 400,
+        gfx::Text(gr, L"保存过的截图和录屏会记录在这里。", W / 2, y + 86 * s, 14 * s, 400,
                   gfx::C(0x6E6E73), 1);
         g_mw.maxScroll = 0;
     } else {
@@ -745,7 +717,7 @@ static void PaintLibrary(Graphics& gr, float W, float H, float s) {
                 DrawThumbCard(gr, g_mw.libAll[i], tr, s, g_mw.hoverId == id,
                               g_mw.focusVisible && g_mw.focusId == id);
                 AddHit(id, RectF(tr.X, tr.Y, tr.Width, tr.Height + 28 * s),
-                       L"左键打开，右键在桌面定位 · " + g_mw.libAll[i].path);
+                       L"左键打开，右键在文件夹中定位 · " + g_mw.libAll[i].path);
             }
         }
         int rows = ((int)g_mw.libAll.size() + 3) / 4;
@@ -808,7 +780,7 @@ static void PaintSettings(Graphics& gr, float W, float H, float s) {
     gfx::Shadow(gr, hkCard, 20 * s, s);
     gfx::FillRound(gr, hkCard, 20 * s, Color(255, 255, 255, 255));
     const wchar_t* hkNames[HK_COUNT] = {
-        L"区域截图", L"窗口截图", L"全屏截图", L"滚动长截图（待开发）",
+        L"区域截图", L"窗口截图", L"全屏截图", L"滚动长截图 / 完成",
         L"全屏录屏 / 停止", L"窗口录屏", L"区域录屏", L"暂停 / 继续录屏"
     };
     for (int i = 0; i < HK_COUNT; i++) {
@@ -818,11 +790,11 @@ static void PaintSettings(Graphics& gr, float W, float H, float s) {
             gr.DrawLine(&p, x0 + 20 * s, ry, x0 + cw - 20 * s, ry);
         }
         gfx::Text(gr, hkNames[i], x0 + 20 * s, ry + (rowH - 15 * s * 1.32f) / 2, 15 * s, 500,
-                  i == HK_SCROLL ? gfx::C(0x6E6E73) : gfx::C(0x1D1D1F));
+                  gfx::C(0x1D1D1F));
 
         bool editing = g_mw.capHk == i;
         std::wstring val = editing ? L"请按下组合键 (Esc 取消)" : HotkeyText(g.s.hk[i]);
-        bool conflict = !editing && i != HK_SCROLL && i != HK_PAUSE && g.s.hk[i].vk != 0 && !g.hkOk[i];
+        bool conflict = !editing && i != HK_PAUSE && g.s.hk[i].vk != 0 && !g.hkOk[i];
         if (conflict) val += L" · 被占用";
 
         float bw = std::max(140 * s, gfx::TextWidth(gr, val, 13 * s, 500) + 28 * s);
@@ -856,9 +828,9 @@ static void PaintSettings(Graphics& gr, float W, float H, float s) {
     float ry = y;
     gfx::Text(gr, L"画质模式", x0 + 20 * s, ry + (rowH - 15 * s * 1.32f) / 2, 15 * s, 500, gfx::C(0x1D1D1F));
     drawChip(ID_SET_Q1, RectF(x0 + cw - 20 * s - 130 * s, ry + 11 * s, 130 * s, 30 * s), L"无损 (RGB24 AVI)",
-             g.s.quality == 1, L"无损未压缩 RGB24 AVI + PCM 音轨（约 180 MB/秒）");
+             g.s.quality == 1, L"未压缩 RGB24 AVI + PCM 音轨，体积很大");
     drawChip(ID_SET_Q0, RectF(x0 + cw - 20 * s - 130 * s - 8 * s - 156 * s, ry + 11 * s, 156 * s, 30 * s),
-             L"高清近无损 (MP4)", g.s.quality == 0, L"使用 Windows 原生 H.264 + AAC 编码");
+             L"高清 (MP4)", g.s.quality == 0, L"使用 Windows 原生 H.264 + AAC 编码");
 
     // Resolution
     ry += rowH;
@@ -877,26 +849,35 @@ static void PaintSettings(Graphics& gr, float W, float H, float s) {
 
     ry += rowH;
     std::wstring mfNote = MediaFoundationOk()
-        ? L"编码器状态：Windows Media Foundation (H.264/AAC) 就绪；无损档采用未压缩 RGB24 AVI（约 180 MB/秒）。"
-        : L"编码器状态：当前系统未检测到完整 H.264 MFT，可切换至「无损 (RGB24 AVI)」录制（约 180 MB/秒）。";
+        ? L"系统 H.264 编码器可用。无损 AVI 每段最大 3.6 GB，超出后自动分段。"
+        : L"当前系统没有可用的 H.264 编码器，请改用「无损 (RGB24 AVI)」录制。";
     gfx::Text(gr, mfNote, x0 + 20 * s, ry + 2 * s, 12 * s, 400, gfx::C(0x6E6E73), 0, 0, cw - 40 * s);
     y += recCard.Height + 32 * s;
 
     // ---- Section 3: Storage & Behavior ----
     gfx::Text(gr, L"存储与行为", x0, y, 18 * s, 600, gfx::C(0x1D1D1F));
     y += 34 * s;
-    RectF genCard(x0, y, cw, rowH * 3);
+    RectF genCard(x0, y, cw, rowH * 4);
     g_mw.genCardRc = ToClipRect(genCard, 20 * s);
     gfx::Shadow(gr, genCard, 20 * s, s);
     gfx::FillRound(gr, genCard, 20 * s, Color(255, 255, 255, 255));
 
     ry = y;
     gfx::Text(gr, L"保存目录", x0 + 20 * s, ry + (rowH - 15 * s * 1.32f) / 2, 15 * s, 500, gfx::C(0x1D1D1F));
-    std::wstring desk = DesktopDir();
-    RectF openDesk(x0 + cw - 20 * s - 96 * s, ry + 11 * s, 96 * s, 30 * s);
-    drawChip(ID_SET_OPEN_DESK, openDesk, L"打开目录", false, L"打开桌面保存目录");
-    gfx::Text(gr, desk, x0 + 104 * s, ry + (rowH - 13 * s * 1.32f) / 2, 13 * s, 400, gfx::C(0x6E6E73), 0, 0,
-              openDesk.X - (x0 + 114 * s));
+    RectF openDir(x0 + cw - 20 * s - 64 * s, ry + 11 * s, 64 * s, 30 * s);
+    RectF pickDir(openDir.X - 8 * s - 64 * s, ry + 11 * s, 64 * s, 30 * s);
+    drawChip(ID_SET_OPEN_DESK, openDir, L"打开", false, L"打开保存目录");
+    drawChip(ID_SET_PICK_DIR, pickDir, L"更改", false, L"选择截图和录屏的保存目录");
+    gfx::Text(gr, SaveDir(), x0 + 104 * s, ry + (rowH - 13 * s * 1.32f) / 2, 13 * s, 400, gfx::C(0x6E6E73), 0, 0,
+              pickDir.X - (x0 + 114 * s));
+
+    ry += rowH;
+    { Pen p(Color(16, 0, 0, 0), 1.f); gr.DrawLine(&p, x0 + 20 * s, ry, x0 + cw - 20 * s, ry); }
+    gfx::Text(gr, L"截图同时保存", x0 + 20 * s, ry + (rowH - 15 * s * 1.32f) / 2, 15 * s, 500, gfx::C(0x1D1D1F));
+    gfx::Text(gr, L"复制到剪贴板的同时，存一份 PNG 到保存目录", x0 + 132 * s, ry + (rowH - 12 * s * 1.32f) / 2, 12 * s, 400,
+              gfx::C(0x86868B), 0, 0, cw - 210 * s);
+    DrawSwitch(gr, x0 + cw - 20 * s - 44 * s, ry + (rowH - 26 * s) / 2, s, g_mw.swSaveAnim, true);
+    AddHit(ID_SET_AUTOSAVE, RectF(x0, ry, cw, rowH), L"截图完成后自动保存文件");
 
     ry += rowH;
     { Pen p(Color(16, 0, 0, 0), 1.f); gr.DrawLine(&p, x0 + 20 * s, ry, x0 + cw - 20 * s, ry); }
@@ -945,7 +926,7 @@ static void SetupGraphics(Graphics& gr) {
     gr.SetCompositingQuality(CompositingQualityHighSpeed);
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
     gr.SetPixelOffsetMode(PixelOffsetModeHalf);
-    gr.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    gr.SetTextRenderingHint(gfx::TextHint(g_mw.s));
 }
 
 static void RenderToBuffer(HDC targetDc, int W, int H, float s, const RECT* clipRc = nullptr) {
@@ -1053,7 +1034,7 @@ static void RepaintClip(const RECT& rc) {
 // =====================================================================================
 static void EnsureTrayIcon() {
     if (g_mw.trayAdded || !g_mw.hwnd) return;
-    g_mw.nid = {};
+    g_mw.nid = {};  // also re-run when Explorer restarts (TaskbarCreated)
     g_mw.nid.cbSize = sizeof(g_mw.nid);
     g_mw.nid.hWnd = g_mw.hwnd;
     g_mw.nid.uID = 1;
@@ -1077,6 +1058,7 @@ static void ShowTrayMenu() {
     AppendMenuW(m, MF_STRING, 2, (L"区域截图\t" + HotkeyText(g.s.hk[HK_REGION])).c_str());
     AppendMenuW(m, MF_STRING, 3, (L"窗口截图\t" + HotkeyText(g.s.hk[HK_WINDOW])).c_str());
     AppendMenuW(m, MF_STRING, 4, (L"全屏截图\t" + HotkeyText(g.s.hk[HK_FULL])).c_str());
+    AppendMenuW(m, MF_STRING, 11, (L"长截图\t" + HotkeyText(g.s.hk[HK_SCROLL])).c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     bool rec = GetRecState() != RecState::Idle;
     if (rec) {
@@ -1118,6 +1100,7 @@ static void ShowTrayMenu() {
     case 10:
         PinDestroyAll();
         break;
+    case 11: ScrollShotToggle(CapSource::Tray); break;
     }
 }
 
@@ -1125,6 +1108,29 @@ static void ApplyAndSaveHotkeys() {
     SaveSettings();
     RegisterHotkeys(GetRecState() != RecState::Idle);
     RepaintNow();
+}
+
+static void PickSaveDir() {
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+    dlg->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dlg->SetTitle(L"选择保存目录");
+    IShellItem* it = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(SaveDir().c_str(), nullptr, IID_PPV_ARGS(&it)))) {
+        dlg->SetFolder(it);
+        it->Release();
+    }
+    it = nullptr;
+    PWSTR p = nullptr;
+    if (SUCCEEDED(dlg->Show(g_mw.hwnd)) && SUCCEEDED(dlg->GetResult(&it)) &&
+        SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
+        g.s.saveDir = (DesktopDir() == p) ? L"" : p;
+        CoTaskMemFree(p);
+        SaveSettings();
+        RepaintNow();
+    }
+    if (it) it->Release();
+    dlg->Release();
 }
 
 static void ActivateControl(int id, bool rightClick) {
@@ -1157,7 +1163,7 @@ static void ActivateControl(int id, bool rightClick) {
     case ID_CARD_REGION: StartScreenshot(CapMode::Region, CapSource::Button); break;
     case ID_CARD_WINDOW: StartScreenshot(CapMode::Window, CapSource::Button); break;
     case ID_CARD_FULL:   StartScreenshot(CapMode::Full, CapSource::Button); break;
-    case ID_CARD_SCROLL: ShowToast(L"滚动长截图将在核心截图录屏稳定后提供"); break;
+    case ID_CARD_SCROLL: ScrollShotToggle(CapSource::Button); break;
 
     case ID_CARD_REC_FULL:
         if (GetRecState() != RecState::Idle) RecordStop(0);
@@ -1176,8 +1182,6 @@ static void ActivateControl(int id, bool rightClick) {
         g.s.sysAudio = !g.s.sysAudio; SaveSettings(); SyncAnimTargets(); RepaintNow(); break;
     case ID_QUICK_MIC: case ID_DRW_MIC:
         g.s.mic = !g.s.mic; SaveSettings(); SyncAnimTargets(); UpdateMicMeter(); RepaintNow(); break;
-    case ID_QUICK_CAM: case ID_DRW_CAM:
-        ShowToast(L"摄像头画中画将在后续版本支持"); break;
     case ID_OPEN_DRAWER:
         g_mw.drawer = true; SyncAnimTargets(); UpdateMicMeter(); RepaintNow(true); break;
     case ID_DRW_CLOSE: case ID_DRW_BACKDROP:
@@ -1199,7 +1203,10 @@ static void ActivateControl(int id, bool rightClick) {
         break;
 
     case ID_LIB_DESKTOP: case ID_SET_OPEN_DESK:
-        OpenInExplorer(DesktopDir(), false); break;
+        OpenInExplorer(SaveDir(), false); break;
+    case ID_SET_PICK_DIR: PickSaveDir(); break;
+    case ID_SET_AUTOSAVE:
+        g.s.autoSave = !g.s.autoSave; SaveSettings(); SyncAnimTargets(); RepaintNow(); break;
     case ID_SET_PRESET_UI:
         PresetHotkeys(false); g_mw.capHk = -1; g_mw.hkMsg.clear(); ApplyAndSaveHotkeys();
         ShowToast(L"已恢复 UI 默认快捷键"); break;
@@ -1289,7 +1296,7 @@ static bool HandleHotkeyCaptureKey(WPARAM vk) {
     g_mw.capHk = -1;
     g_mw.hkMsg.clear();
     ApplyAndSaveHotkeys();
-    if (idx != HK_SCROLL && idx != HK_PAUSE && !g.hkOk[idx]) {
+    if (idx != HK_PAUSE && !g.hkOk[idx]) {
         g_mw.hkMsg = HotkeyText(cand) + L" 已被系统或其他应用占用，未能全局生效";
         RepaintNow();
     }
@@ -1297,7 +1304,19 @@ static bool HandleHotkeyCaptureKey(WPARAM vk) {
 }
 
 static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    if (m == taskbarCreated && g_mw.trayAdded) {
+        g_mw.trayAdded = false;
+        EnsureTrayIcon();
+        return 0;
+    }
     switch (m) {
+    case WM_ENDSESSION:  // shutdown / sign-out: finish the video file before the process is killed
+        if (w) {
+            g.quitting = true;
+            if (GetRecState() != RecState::Idle) RecordStop(0);
+        }
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
@@ -1350,7 +1369,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                            : 0.016f;
             g_mw.lastQpc = now;
             float pTab = g_mw.tabAnim, pDrw = g_mw.drawerAnim, pMode = g_mw.drwModeAnim;
-            float pSys = g_mw.swSysAnim, pMic = g_mw.swMicAnim, pTray = g_mw.swTrayAnim, pAuto = g_mw.swAutoAnim;
+            float pSys = g_mw.swSysAnim, pMic = g_mw.swMicAnim, pTray = g_mw.swTrayAnim, pAuto = g_mw.swAutoAnim, pSave = g_mw.swSaveAnim;
             bool more = false;
             more |= StepVal(g_mw.tabAnim, (float)g_mw.tab, dt);
             more |= StepVal(g_mw.drawerAnim, g_mw.drawer ? 1.f : 0.f, dt);
@@ -1359,12 +1378,13 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             more |= StepVal(g_mw.swMicAnim, g.s.mic ? 1.f : 0.f, dt);
             more |= StepVal(g_mw.swTrayAnim, g.s.closeToTray ? 1.f : 0.f, dt);
             more |= StepVal(g_mw.swAutoAnim, g.s.autoStart ? 1.f : 0.f, dt);
+            more |= StepVal(g_mw.swSaveAnim, g.s.autoSave ? 1.f : 0.f, dt);
             if (!more) { KillTimer(h, 1); g_mw.animTimer = false; }
 
             bool chTab = (g_mw.tabAnim != pTab), chDrw = (g_mw.drawerAnim != pDrw),
                  chMode = (g_mw.drwModeAnim != pMode), chSys = (g_mw.swSysAnim != pSys),
                  chMic = (g_mw.swMicAnim != pMic), chTray = (g_mw.swTrayAnim != pTray),
-                 chAuto = (g_mw.swAutoAnim != pAuto);
+                 chAuto = (g_mw.swAutoAnim != pAuto) || (g_mw.swSaveAnim != pSave);
 
             if (chDrw) {
                 // Uses cached base layer (bgDc): ~1.5ms per frame for silky 60fps drawer slide
@@ -1487,7 +1507,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case HK_REGION:  StartScreenshot(CapMode::Region, CapSource::Hotkey); break;
         case HK_WINDOW:  StartScreenshot(CapMode::Window, CapSource::Hotkey); break;
         case HK_FULL:    StartScreenshot(CapMode::Full, CapSource::Hotkey); break;
-        case HK_SCROLL:  ShowToast(L"滚动长截图正在开发中"); break;
+        case HK_SCROLL:  ScrollShotToggle(CapSource::Hotkey); break;
         case HK_RECORD:  RecordToggle(CapSource::Hotkey); break;
         case HK_REC_WIN:
             if (GetRecState() != RecState::Idle) RecordStop(0);
@@ -1615,6 +1635,8 @@ void MainNotifyMicLevel(int level) {
     }
 }
 
+void MainReleaseCaches() { g_mw.thumbCache.clear(); }
+
 bool MainIsCapturingHotkey() { return g_mw.capHk >= 0; }
 
 void ShowMainWindow() {
@@ -1631,6 +1653,7 @@ void ShowMainWindow() {
 }
 
 // Verify drawer controls (ID_DRW_CLOSE / BACKDROP / QUALITY / RES / FPS / MODE) and HKCU auto-start round-trip
+#ifdef LUMINA_TEST
 bool SelfTestMainUiControls(std::wstring& log) {
     Settings saved = g.s;
     bool prevAuto = GetAutoStartEnabled();
@@ -1678,21 +1701,26 @@ bool SelfTestMainUiControls(std::wstring& log) {
     SaveSettings();
     return ok;
 }
+#endif
 
 // Render key screens offscreen for automated UI visual verification
+#ifdef LUMINA_TEST
 void MainRenderViewsForTest(const std::wstring& outDir) {
     CreateDirectoryW(outDir.c_str(), nullptr);
     HDC sdc = GetDC(nullptr);
-    const int W = 1280, H = 800;
+    const float S = 1.5f;
+    const int W = (int)(1280 * S), H = (int)(800 * S);
+    g_mw.s = S;
     bool prevHk[HK_COUNT];
     for (int i = 0; i < HK_COUNT; i++) {
         prevHk[i] = g.hkOk[i];
-        g.hkOk[i] = (i != HK_SCROLL);
+        g.hkOk[i] = true;
     }
+    PresetHotkeys(false);
 
     auto saveCur = [&](const std::wstring& name) {
         g_mw.bgValid = false;
-        RenderToBuffer(sdc, W, H, 1.0f);
+        RenderToBuffer(sdc, W, H, S);
         GdiFlush();
         BITMAPINFO bi = {};
         bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
@@ -1727,10 +1755,11 @@ void MainRenderViewsForTest(const std::wstring& outDir) {
     SyncAnimTargets(true);
     saveCur(L"ui_settings.png");
 
-    g_mw.scrollY = 360;
+    g_mw.scrollY = (int)(400 * S);
     saveCur(L"ui_settings_bottom.png");
     g_mw.scrollY = 0;
 
+    ScrollRenderBarPreview(outDir + L"\\ui_scroll_bar.png");
     RecRenderBarPreview(outDir + L"\\ui_rec_bar.png");
     OverlayRenderToolbarPreview(outDir + L"\\ui_overlay_toolbar.png");
     PinRenderPreview(outDir + L"\\ui_pin_preview.png");
@@ -1740,3 +1769,4 @@ void MainRenderViewsForTest(const std::wstring& outDir) {
     FreeBackBuffers();
     ReleaseDC(nullptr, sdc);
 }
+#endif
