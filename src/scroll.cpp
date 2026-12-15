@@ -112,6 +112,7 @@ Stitcher::Result Stitcher::Feed(const ::Image& f) {
 // Session UI: hollow frame around the region + floating control bar
 // =====================================================================================
 struct ScrollSess {
+    std::unique_ptr<ScreenGrabber> grab;
     RECT rc{};
     float s = 1.f;
     bool mainVis = false;
@@ -206,8 +207,14 @@ static LRESULT CALLBACK ScrollProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_TIMER: {
+        if (ss->state == Stitcher::Full) return 0;
         ::Image f;
-        if (ss->state == Stitcher::Full || !CaptureScreenRect(ss->rc, f)) return 0;
+        f.w = ss->rc.right - ss->rc.left;
+        f.h = ss->rc.bottom - ss->rc.top;
+        f.px.resize((size_t)f.w * f.h);
+        if (!ss->grab) ss->grab = std::make_unique<ScreenGrabber>(f.w, f.h);
+        if (ss->grab->Grab({ss->rc.left, ss->rc.top}, f.px.data()) != ScreenGrabber::New) return 0;
+        for (auto& p : f.px) p |= 0xFF000000u;
         int before = ss->st.Height();
         auto r = ss->st.Feed(f);
         if (r == Stitcher::Still && ss->state != Stitcher::Lost) return 0;

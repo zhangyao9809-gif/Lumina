@@ -281,6 +281,28 @@ Gdiplus::Bitmap* ImageToBitmap(const Image& img) {
 }
 
 // ---------------- clipboard ----------------
+// Compressing a 4K PNG takes ~200 ms. The bitmap goes on the clipboard at once; the PNG is encoded in the
+// background and delivered through delayed rendering (WM_RENDERFORMAT) when some program asks for it.
+static std::future<std::vector<BYTE>> g_clipPng;
+static UINT PngFormat() { static const UINT f = RegisterClipboardFormatW(L"PNG"); return f; }
+
+static HGLOBAL ToGlobal(const std::vector<BYTE>& v) {
+    HGLOBAL h = v.empty() ? nullptr : GlobalAlloc(GMEM_MOVEABLE, v.size());
+    if (h) { memcpy(GlobalLock(h), v.data(), v.size()); GlobalUnlock(h); }
+    return h;
+}
+
+void ClipboardRenderPng(UINT format) {
+    if (format != PngFormat() || !g_clipPng.valid()) return;
+    if (HGLOBAL h = ToGlobal(g_clipPng.get())) if (!SetClipboardData(format, h)) GlobalFree(h);
+}
+
+void ClipboardRenderAll(HWND owner) {  // we are exiting: leave a complete clipboard behind
+    if (!g_clipPng.valid() || !OpenClipboard(owner)) return;
+    if (GetClipboardOwner() == owner) ClipboardRenderPng(PngFormat());
+    CloseClipboard();
+}
+
 ClipErr CopyImageToClipboard(const Image& img, std::wstring& err) {
     // Build CF_DIB (24bpp bottom-up, widely compatible) and "PNG" (lossless, used by Office/Chromium)
     int stride = ((img.w * 3) + 3) & ~3;
@@ -310,13 +332,14 @@ ClipErr CopyImageToClipboard(const Image& img, std::wstring& err) {
         }
         GlobalUnlock(hDib);
     }
-    HGLOBAL hPng = nullptr;
-    std::vector<BYTE> png;
-    std::wstring perr;
-    if (EncodePng(img, png, perr)) {
-        hPng = GlobalAlloc(GMEM_MOVEABLE, png.size());
-        if (hPng) { memcpy(GlobalLock(hPng), png.data(), png.size()); GlobalUnlock(hPng); }
-    }
+    auto encode = [src = std::make_shared<Image>(img)] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::vector<BYTE> png;
+        std::wstring e;
+        if (!EncodePng(*src, png, e)) png.clear();
+        CoUninitialize();
+        return png;
+    };
     bool opened = false;
     for (int i = 0; i < 25; i++) {  // clipboard may be held briefly by another process
         if (OpenClipboard(g.main)) { opened = true; break; }
@@ -324,17 +347,15 @@ ClipErr CopyImageToClipboard(const Image& img, std::wstring& err) {
     }
     if (!opened) {
         GlobalFree(hDib);
-        if (hPng) GlobalFree(hPng);
         err = L"剪贴板被其他程序占用";
         return ClipErr::Busy;
     }
     EmptyClipboard();
     bool ok = SetClipboardData(CF_DIB, hDib) != nullptr;
     if (!ok) { err = L"写入剪贴板失败：" + ErrText(GetLastError()); GlobalFree(hDib); }
-    if (hPng) {
-        UINT cfPng = RegisterClipboardFormatW(L"PNG");
-        if (!SetClipboardData(cfPng, hPng)) GlobalFree(hPng);
-    }
+    g_clipPng = std::async(std::launch::async, encode);
+    if (g.main) SetClipboardData(PngFormat(), nullptr);
+    else ClipboardRenderPng(PngFormat());  // nobody around to answer WM_RENDERFORMAT
     CloseClipboard();
     return ok ? ClipErr::Ok : ClipErr::Failed;
 }
@@ -401,33 +422,9 @@ bool ExcludeFromCapture(HWND h, bool on) {
 bool CaptureScreenRect(const RECT& r, Image& out) {
     int w = r.right - r.left, h = r.bottom - r.top;
     if (w <= 0 || h <= 0) return false;
-    HDC sdc = GetDC(nullptr);
-    HDC mdc = CreateCompatibleDC(sdc);
-    BITMAPINFO bi = {};
-    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = -h;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    bool ok = false;
-    if (bmp) {
-        HGDIOBJ old = SelectObject(mdc, bmp);
-        ok = BitBlt(mdc, 0, 0, w, h, sdc, r.left, r.top, SRCCOPY | CAPTUREBLT) != FALSE;
-        GdiFlush();
-        if (ok) {
-            out.w = w; out.h = h;
-            out.px.resize((size_t)w * h);
-            const uint32_t* s = (const uint32_t*)bits;
-            for (size_t i = 0, n = (size_t)w * h; i < n; i++) out.px[i] = s[i] | 0xFF000000u;  // BitBlt leaves alpha 0
-        }
-        SelectObject(mdc, old);
-        DeleteObject(bmp);
-    }
-    DeleteDC(mdc);
-    ReleaseDC(nullptr, sdc);
-    return ok;
+    out.w = w; out.h = h;
+    out.px.assign((size_t)w * h, 0xFF000000u);
+    return GrabDesktop(r, out.px.data());
 }
 
 uint64_t NowQpc100ns() {

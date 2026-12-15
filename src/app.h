@@ -36,12 +36,13 @@ namespace Gdiplus { using std::min; using std::max; }
 #include <mutex>
 #include <thread>
 #include <functional>
+#include <future>
 #include <deque>
 #include <map>
 #include <condition_variable>
 
 #define APP_NAME L"Lumina"
-#define APP_VERSION L"1.1.0"
+#define APP_VERSION L"1.1.1"
 
 // ---------- custom messages ----------
 enum : UINT {
@@ -116,6 +117,8 @@ bool LoadImageFile(const std::wstring& path, Image& out, int maxW = 0);
 Image ScaleImage(const Image& src, int w, int h);
 Gdiplus::Bitmap* ImageToBitmap(const Image& img);
 enum class ClipErr { Ok, Busy, Failed };
+void ClipboardRenderPng(UINT format);
+void ClipboardRenderAll(HWND owner);
 ClipErr CopyImageToClipboard(const Image& img, std::wstring& err);
 UINT DpiForRect(const RECT& r);
 UINT DpiForPoint(POINT p);
@@ -206,6 +209,9 @@ private:
     struct Impl;
     Impl* d_;
 };
+// One-off capture of any desktop area (r.w * r.h pixels, opaque), correct on HDR monitors too
+bool GrabDesktop(const RECT& r, uint32_t* dst);
+void WarmUpCapture();  // call once, off the UI thread
 void ParallelRows(int h, const std::function<void(int, int)>& fn);  // fn(y0, y1), y0 even
 
 // ---------- scroll.cpp ----------
@@ -228,6 +234,8 @@ void ScrollRenderBarPreview(const std::wstring& outPath);
 bool SelfTestStitch(std::wstring& log);
 HWND CreateTestPage();
 bool BenchScroll(std::wstring& log);
+void BenchHdrColor(std::wstring& log);
+bool BenchShot(std::wstring& log);
 
 // ---------- recorder.cpp ----------
 enum class RecState { Idle, Recording, Paused, Stopping };

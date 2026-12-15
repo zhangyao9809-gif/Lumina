@@ -1311,6 +1311,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     switch (m) {
+    case WM_RENDERFORMAT: ClipboardRenderPng((UINT)w); return 0;
+    case WM_RENDERALLFORMATS: ClipboardRenderAll(h); return 0;
     case WM_ENDSESSION:  // shutdown / sign-out: finish the video file before the process is killed
         if (w) {
             g.quitting = true;

@@ -119,10 +119,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
         g.s.quality = mode == L"--bench-avi" ? 1 : 0;
         exitCode = BenchRecord(outDir, mode == L"--bench-window" ? 1 : mode == L"--bench-logoff" ? 2 : 0, 6, log) ? 0 : 1;
         WriteLogFile(outDir + L"\\bench.log", log);
-    } else if (mode == L"--bench-scroll") {
+    } else if (mode == L"--bench-scroll" || mode == L"--bench-shot") {
         std::wstring log;
         g.s.saveDir = outDir;
-        exitCode = BenchScroll(log) ? 0 : 1;
+        exitCode = (mode == L"--bench-shot" ? BenchShot(log) : BenchScroll(log)) ? 0 : 1;
         WriteLogFile(outDir + L"\\bench.log", log);
     } else if (mode == L"--render-ui") {
         MainRenderViewsForTest(outDir);
@@ -148,6 +148,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nShow) {
         }
         if (CreateMainWindow(autoStartLaunch ? SW_HIDE : nShow)) {
             RegisterHotkeys(false);
+            std::thread(WarmUpCapture).detach();
             MSG msg;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
                 if (!MainIsCapturingHotkey() ||

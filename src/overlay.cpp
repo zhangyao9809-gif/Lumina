@@ -362,6 +362,8 @@ struct Overlay {
     RECT tbRc{}, colRc{};
     int hoverBtn = -1, pressBtn = -1;
     RECT lastVisual{};
+    RECT lastSel{};         // selection painted by the previous drag/resize step, else empty
+    RECT lastDraw{};        // area of the shape being drawn on the previous step
     float s = 1.f;  // UI scale near the selection
     bool shiftAtDown = false;
     bool done = false;
@@ -830,20 +832,42 @@ static void Render(Overlay* o, RECT clip) {
     }
 }
 
+static void Repaint(Overlay* o, const RECT& dirty) {
+    Render(o, dirty);
+    if (o->hwnd) InvalidateRect(o->hwnd, &dirty, FALSE);
+}
+
 static void Refresh(Overlay* o, bool full = false) {
+    const RECT screen = {0, 0, o->vw, o->vh};
     if (o->st == OvState::Edit && o->dk == DK_DRAW && !full) {
-        RECT dirty = Inter(Inflate(o->sel, (int)(8 * o->s)), {0, 0, o->vw, o->vh});
-        Render(o, dirty);
-        if (o->hwnd) InvalidateRect(o->hwnd, &dirty, FALSE);
+        int pad = (int)(o->cur.width * 5 + 16 * o->s);  // covers arrow heads
+        RECT now;
+        if (o->cur.tool == TOOL_PEN && o->cur.pts.size() > 4 && !IsRectEmpty(&o->lastDraw)) {
+            Shape tail;  // earlier parts of the stroke are already painted
+            tail.pts.assign(o->cur.pts.end() - 4, o->cur.pts.end());
+            now = ShapeRect(tail);
+        } else now = ShapeRect(o->cur);
+        now = Inter(Inflate(now, pad), Inter(Inflate(o->sel, (int)(8 * o->s)), screen));
+        RECT dirty = IsRectEmpty(&o->lastDraw) ? Inter(Inflate(o->sel, (int)(8 * o->s)), screen) : Union(now, o->lastDraw);
+        o->lastDraw = now;
+        Repaint(o, dirty);
         return;
     }
+    o->lastDraw = {};
+    bool sizing = o->st == OvState::Drag || (o->st == OvState::Edit && o->dk == DK_RESIZE);
     if (o->st == OvState::Edit && o->dk != DK_RESIZE && o->dk != DK_MOVE) LayoutToolbar(o);
     else { o->btns.clear(); o->tbRc = o->colRc = {}; }
     RECT nb = VisualBounds(o);
-    RECT dirty = full ? RECT{0, 0, o->vw, o->vh} : Union(o->lastVisual, nb);
-    Render(o, dirty);
+    RECT d = full ? screen : Union(o->lastVisual, nb);
+    // While sizing, the middle of the selection stays the same: repaint only the ring around it
+    RECT keep = {};
+    if (sizing && !full) keep = Inter(Inflate(Inter(o->lastSel, o->sel), -(int)(40 * o->s)), d);
+    o->lastSel = sizing ? o->sel : RECT{};
     o->lastVisual = nb;
-    if (o->hwnd) InvalidateRect(o->hwnd, &dirty, FALSE);
+    if (IsRectEmpty(&keep)) { Repaint(o, d); return; }
+    for (const RECT& r : {RECT{d.left, d.top, d.right, keep.top}, RECT{d.left, keep.bottom, d.right, d.bottom},
+                          RECT{d.left, keep.top, keep.left, keep.bottom}, RECT{keep.right, keep.top, d.right, keep.bottom}})
+        if (!IsRectEmpty(&r)) Repaint(o, r);
 }
 
 static bool UpdateHover(Overlay* o, POINT cp) {
@@ -1333,10 +1357,7 @@ static bool StartOverlay(bool pick, bool windowOnly, CapSource src, std::functio
     o->vw = RW(o->virt); o->vh = RH(o->virt);
     bool ok = o->orig.Create(o->vw, o->vh) && o->dim.Create(o->vw, o->vh) && o->mem.Create(o->vw, o->vh);
     if (ok) {
-        HDC sdc = GetDC(nullptr);
-        ok = BitBlt(o->orig.dc, 0, 0, o->vw, o->vh, sdc, o->virt.left, o->virt.top, SRCCOPY | CAPTUREBLT) != FALSE;
-        ReleaseDC(nullptr, sdc);
-        GdiFlush();
+        ok = GrabDesktop(o->virt, o->orig.bits);
     }
     if (!ok) {
         RestoreMain(o->ms, false);
@@ -1346,14 +1367,14 @@ static bool StartOverlay(bool pick, bool windowOnly, CapSource src, std::functio
         if (cb) cb(false, {});
         return false;
     }
-    size_t n = (size_t)o->vw * o->vh;
-    for (size_t i = 0; i < n; i++) {
-        uint32_t c = o->orig.bits[i] | 0xFF000000u;
-        o->orig.bits[i] = c;
+    ParallelRows(o->vh, [&](int y0, int y1) {
+    for (size_t i = (size_t)y0 * o->vw; i < (size_t)y1 * o->vw; i++) {
+        uint32_t c = o->orig.bits[i];
         // rgba(0,0,0,.38) over the frozen frame -> multiply by 0.62
         uint32_t r = ((c >> 16) & 255) * 159 >> 8, gg = ((c >> 8) & 255) * 159 >> 8, b = (c & 255) * 159 >> 8;
         o->dim.bits[i] = 0xFF000000u | (r << 16) | (gg << 8) | b;
     }
+    });
     g_ov = o;
     POINT cp;
     GetCursorPos(&cp);
@@ -1695,5 +1716,72 @@ void OverlayRenderToolbarPreview(const std::wstring& outPath) {
     for (size_t i = 0; i < img.px.size(); i++) img.px[i] = o.mem.bits[i] | 0xFF000000u;
     std::wstring err;
     WritePngFile(img, outPath, err);
+}
+#endif
+
+#ifdef LUMINA_TEST
+bool BenchShot(std::wstring& log) {
+    if (!CreateMainWindow(SW_HIDE)) return false;
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    auto now = [&] { LARGE_INTEGER c; QueryPerformanceCounter(&c); return c.QuadPart * 1000.0 / f.QuadPart; };
+    auto pump = [] { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } };
+    auto mem = [] {
+        struct { DWORD cb, faults; SIZE_T a[8], priv; } c{};  // PROCESS_MEMORY_COUNTERS_EX
+        c.cb = sizeof(c);
+        auto fn = reinterpret_cast<BOOL(WINAPI*)(HANDLE, void*, DWORD)>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32GetProcessMemoryInfo")));
+        fn(GetCurrentProcess(), &c, sizeof(c));
+        return Fmt(L"private %d MB, working set %d MB", (int)(c.priv >> 20), (int)(c.a[1] >> 20));
+    };
+    log += L"before warm-up: " + mem() + L"\n";
+    std::thread(WarmUpCapture).join();
+    log += L"after warm-up: " + mem() + L"\n";
+    RECT mon = MonitorRectFromPoint({400, 300});
+    ::Image im;
+    double t = 0;
+    for (int k = 0; k < 4; k++) { t = now(); CaptureScreenRect(mon, im); log += Fmt(L"capture %dx%d: %.1f ms\n", im.w, im.h, now() - t); }
+    for (int round = 0; round < 2; round++) {
+        t = now(); StartOverlay(false, false, CapSource::Hotkey, nullptr); pump();
+        log += Fmt(L"open overlay #%d: %.1f ms\n", round + 1, now() - t);
+        if (!g_ov) return false;
+        if (!round) Cancel(g_ov);
+    }
+    HWND h = g_ov->hwnd;
+    auto run = [&](const wchar_t* name, POINT a, POINT b, int n) {
+        double sum = 0, mx = 0;
+        SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(a.x, a.y)); pump();
+        for (int i = 1; i <= n; i++) {
+            double q = now();
+            SendMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(a.x + (b.x - a.x) * i / n, a.y + (b.y - a.y) * i / n));
+            UpdateWindow(h); GdiFlush();
+            q = now() - q; sum += q; mx = std::max(mx, q);
+        }
+        GdiFlush();  // partial repaints must leave exactly what one full repaint would
+        size_t px = (size_t)g_ov->vw * g_ov->vh, diff = 0;
+        std::vector<uint32_t> was(g_ov->mem.bits, g_ov->mem.bits + px);
+        Render(g_ov, {0, 0, g_ov->vw, g_ov->vh}); GdiFlush();
+        for (size_t i = 0; i < px; i++) diff += (was[i] ^ g_ov->mem.bits[i]) << 8 != 0;
+        log += Fmt(L"[%d px differ from a full repaint] ", (int)diff);
+        SendMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(b.x, b.y)); pump();
+        log += Fmt(L"%s: avg %.1f ms, max %.1f ms\n", name, sum / n, mx);
+    };
+    run(L"drag selection", {100, 100}, {im.w - 200, im.h - 300}, 60);
+    run(L"resize", {im.w - 200, im.h - 300}, {im.w - 100, im.h - 250}, 60);
+    g_ov->tool = TOOL_PEN; Refresh(g_ov);
+    run(L"pen", {300, 300}, {1200, 900}, 60);
+    g_ov->tool = TOOL_ARROW; Refresh(g_ov);
+    run(L"arrow", {1500, 900}, {700, 400}, 60);
+    g_ov->tool = TOOL_MOSAIC; Refresh(g_ov);
+    run(L"mosaic", {500, 1000}, {1400, 1500}, 60);
+    GdiFlush();  // partial repaints must leave exactly what one full repaint would
+    size_t n = (size_t)g_ov->vw * g_ov->vh, diff = 0;
+    std::vector<uint32_t> a(g_ov->mem.bits, g_ov->mem.bits + n);
+    Render(g_ov, {0, 0, g_ov->vw, g_ov->vh}); GdiFlush();
+    for (size_t i = 0; i < n; i++) diff += (a[i] ^ g_ov->mem.bits[i]) << 8 != 0;
+    log += Fmt(L"partial vs full repaint: %d different pixels\n", (int)diff);
+    t = now(); Finish(g_ov, 1, false); log += Fmt(L"finish + copy: %.1f ms\n", now() - t);
+    BenchHdrColor(log);
+    g.quitting = true;
+    DestroyWindow(g.main);
+    return true;
 }
 #endif
