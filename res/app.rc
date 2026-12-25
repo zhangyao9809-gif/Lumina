@@ -3,10 +3,11 @@
 
 1 24 "app.manifest"
 101 ICON "app.ico"
+201 RCDATA "heading.ttf"  // Noto Serif SC subset, see gen_font.py
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,1,0
- PRODUCTVERSION 1,1,1,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -18,11 +19,11 @@ BEGIN
         BLOCK "080404B0"
         BEGIN
             VALUE "FileDescription", "Lumina - 本地截图与录屏工具"
-            VALUE "FileVersion", "1.1.1.0"
+            VALUE "FileVersion", "1.2.0.0"
             VALUE "InternalName", "Lumina"
             VALUE "OriginalFilename", "Lumina.exe"
             VALUE "ProductName", "Lumina"
-            VALUE "ProductVersion", "1.1.1.0"
+            VALUE "ProductVersion", "1.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

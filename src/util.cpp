@@ -501,7 +501,7 @@ static LRESULT CALLBACK ToastProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             gg.SetCompositingQuality(CompositingQualityHighSpeed);
             gg.SetSmoothingMode(SmoothingModeAntiAlias);
             gg.SetTextRenderingHint(gfx::TextHint(g_toastScale));
-            gg.Clear(Color(255, 29, 29, 31));
+            gg.Clear(gfx::C(gfx::INK));
             float s = g_toastScale;
             GraphicsPath bp;
             gfx::RoundRectPath(bp, RectF(0.75f, 0.75f, W - 1.5f, H - 1.5f), (H - 1.5f) / 2.f);
@@ -509,12 +509,12 @@ static LRESULT CALLBACK ToastProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             gg.DrawPath(&edge, &bp);
             float pad = 22 * s, x = pad;
             if (g_toastErr) {
-                SolidBrush rb(Color(255, 255, 69, 58));
+                SolidBrush rb(gfx::C(gfx::LIVE));
                 gg.FillEllipse(&rb, x, H / 2.f - 5 * s, 10 * s, 10 * s);
                 x += 22 * s;
             }
             gfx::Text(gg, g_toastText, x, (H - 14 * s * 1.32f) / 2.f, 14 * s, 500,
-                      Color(255, 255, 255, 255), 0, 0, W - x - pad);
+                      gfx::C(gfx::SURFACE), 0, 0, W - x - pad);
         }
         BitBlt(dc, 0, 0, W, H, mdc, 0, 0, SRCCOPY);
         SelectObject(mdc, old);
@@ -799,6 +799,6 @@ std::wstring HotkeyStatusText(int id) {
     const HotkeyDef& d = g.s.hk[id];
     if (!d.vk) return L"未设置快捷键";
     if (id == HK_PAUSE) return HotkeyText(d);
-    if (!g.hkOk[id]) return HotkeyText(d) + L"（被占用，未生效）";
+    if (!g.hkOk[id]) return HotkeyText(d) + L" · 被占用";
     return HotkeyText(d);
 }

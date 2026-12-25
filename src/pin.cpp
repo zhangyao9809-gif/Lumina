@@ -270,7 +270,7 @@ static void PinRenderContent(Graphics& gr, const PinWin& p, int w, int h, float 
 
     // Crisp outer border so light pins over white windows remain clearly framed
     if (p.hovered || p.focused) {
-        Pen accent(gfx::C(0x0071E3, 225), std::max(1.5f, 1.5f * s));
+        Pen accent(gfx::C(gfx::ACCENT, 225), std::max(1.5f, 1.5f * s));
         accent.SetAlignment(PenAlignmentInset);
         gr.DrawRectangle(&accent, 0, 0, w, h);
     } else {
@@ -293,13 +293,13 @@ static void PinRenderContent(Graphics& gr, const PinWin& p, int w, int h, float 
         float bh = 24.f * s;
         float x = 8.f * s, y = 8.f * s;
         RectF pill(x, y, bw, bh);
-        gfx::FillRound(gr, pill, 7 * s, Color(216, 24, 24, 28));
+        gfx::FillRound(gr, pill, 7 * s, gfx::C(gfx::INK, 216));
         GraphicsPath rim;
         gfx::RoundRectPath(rim, pill, 7 * s);
         Pen rimPen(Color(48, 255, 255, 255), 1.f);
         gr.DrawPath(&rimPen, &rim);
         gfx::Text(gr, p.hudText, x + bw / 2.f, y + (bh - px * 1.32f) / 2.f, px, 600,
-                  Color(255, 255, 255, 255), 1, 0.f, bw - 8 * s);
+                  gfx::C(gfx::SURFACE), 1, 0.f, bw - 8 * s);
     }
 }
 
@@ -732,12 +732,12 @@ void PinRenderPreview(const std::wstring& outPath) {
 
     Bitmap outBmp(420, 260, PixelFormat32bppARGB);
     Graphics gr(&outBmp);
-    gr.Clear(gfx::C(0xE8E8ED));
+    gr.Clear(gfx::C(gfx::PAPER));
     RectF card(40.f, 30.f, 340.f, 200.f);
-    gfx::Shadow(gr, card, 2.f, 1.f);
+    gfx::ShadowSmall(gr, card, 2.f, 1.f);
     gr.TranslateTransform(40.f, 30.f);
     PinRenderContent(gr, p, 340, 200, 1.0f, true);
-    gfx::Text(gr, L"Lumina 悬浮贴图 · 滚轮缩放 / 右键菜单", 170.f, 92.f, 14.f, 600, gfx::C(0x1D1D1F), 1);
+    gfx::Text(gr, L"Lumina 悬浮贴图 · 滚轮缩放 / 右键菜单", 170.f, 92.f, 14.f, 600, gfx::C(gfx::INK), 1);
 
     BitmapData bd{};
     Rect rc(0, 0, 420, 260);

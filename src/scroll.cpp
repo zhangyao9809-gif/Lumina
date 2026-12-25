@@ -149,7 +149,7 @@ static void PaintBar(ScrollSess* ss, Graphics& gr, int W, int H) {
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
     gr.SetPixelOffsetMode(PixelOffsetModeHalf);
     gr.SetTextRenderingHint(gfx::TextHint(s));
-    gr.Clear(Color(255, 29, 29, 31));
+    gr.Clear(gfx::C(gfx::INK));
     GraphicsPath bp;
     gfx::RoundRectPath(bp, RectF(0.75f, 0.75f, W - 1.5f, H - 1.5f), (H - 1.5f) / 2.f);
     Pen edge(Color(48, 255, 255, 255), 1.2f);
@@ -159,15 +159,15 @@ static void PaintBar(ScrollSess* ss, Graphics& gr, int W, int H) {
                    : ss->state == Stitcher::Full ? L"已达长度上限，请点完成"
                    : ss->st.Scrolled() ? Fmt(L"已拼接 %d px", ss->st.Height())
                                        : L"请向下滚动页面";
-    gfx::Text(gr, t, 22 * s, (H - 14 * s * 1.32f) / 2, 14 * s, 600, bad ? Color(255, 255, 159, 10) : Color(255, 255, 255, 255));
+    gfx::Text(gr, t, 22 * s, (H - 14 * s * 1.32f) / 2, 14 * s, 600, bad ? gfx::C(gfx::OCHRE) : gfx::C(gfx::SURFACE));
     const wchar_t* names[3] = {L"取消", L"保存", L"完成"};
     float bw = 60 * s, bh = 34 * s, x = W - 9 * s - bw * 3 - 6 * s * 2;
     for (int i = 0; i < 3; i++, x += bw + 6 * s) {
         RectF r(x, (H - bh) / 2, bw, bh);
         ss->btn[i] = {(LONG)r.X, (LONG)r.Y, (LONG)(r.X + bw), (LONG)(r.Y + bh)};
         bool hov = ss->hover == i;
-        gfx::FillRound(gr, r, bh / 2, i == 2 ? gfx::C(hov ? 0x2B8CF0 : 0x0071E3) : Color(hov ? 56 : 28, 255, 255, 255));
-        gfx::Text(gr, names[i], x + bw / 2, (H - 13 * s * 1.32f) / 2, 13 * s, i == 2 ? 600 : 500, Color(255, 255, 255, 255), 1);
+        gfx::FillRound(gr, r, bh / 2, i == 2 ? gfx::C(hov ? gfx::ACCENT_HI : gfx::ACCENT) : Color(hov ? 56 : 28, 255, 255, 255));
+        gfx::Text(gr, names[i], x + bw / 2, (H - 13 * s * 1.32f) / 2, 13 * s, i == 2 ? 600 : 500, gfx::C(gfx::SURFACE), 1);
     }
 }
 
@@ -180,7 +180,7 @@ static LRESULT CALLBACK ScrollProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (m == WM_PAINT) {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(h, &ps);
-            HBRUSH b = CreateSolidBrush(RGB(0, 113, 227));
+            HBRUSH b = CreateSolidBrush(RGB(0xD9, 0x77, 0x57));
             FillRect(dc, &ps.rcPaint, b);
             DeleteObject(b);
             EndPaint(h, &ps);

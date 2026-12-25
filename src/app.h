@@ -42,7 +42,7 @@ namespace Gdiplus { using std::min; using std::max; }
 #include <condition_variable>
 
 #define APP_NAME L"Lumina"
-#define APP_VERSION L"1.1.1"
+#define APP_VERSION L"1.2.0"
 
 // ---------- custom messages ----------
 enum : UINT {
@@ -158,10 +158,18 @@ std::wstring HotkeyStatusText(int id); // effective combo or 未生效
 // ---------- gfx.cpp ----------
 namespace gfx {
 using namespace Gdiplus;
+// Palette: warm paper, ink, one clay accent; pastel grounds behind the illustrations
+constexpr uint32_t PAPER = 0xF6F1E6, SURFACE = 0xFFFDF8, LINE = 0xE2D9C7, TRACK = 0xEAE2D2, INK = 0x1F1E1B, MUTED = 0x635F55,
+                  ACCENT = 0xB4532F, ACCENT_HI = 0xC66240, CLAY = 0xD97757, DANGER = 0xBE3A26, DANGER_HI = 0xD04B36,
+                  LIVE = 0xE0402F, OCHRE = 0xE9A23B, LEAF = 0x67896A,
+                  G_SAGE = 0xCBD6C3, G_SKY = 0xC6D6DF, G_BUTTER = 0xF0DBAC, G_BLUSH = 0xEFD0C0, G_LILAC = 0xD5CEE0;
+#define TT(s) s  // marks a serif heading: res/gen_font.py collects these characters for the embedded font
+constexpr int SERIF = 1000;  // pass as text weight
 Color C(uint32_t rgb, int a = 255);
 void RoundRectPath(GraphicsPath& p, RectF r, float rad);
 void FillRound(Graphics& g, RectF r, float rad, const Color& c);
-void Shadow(Graphics& g, RectF r, float rad, float scale);
+void Panel(Graphics& g, RectF r, float rad, uint32_t fill = SURFACE);  // flat sheet with a hairline
+void StrokeRound(Graphics& g, RectF r, float rad, const Color& c, float width);
 void ShadowSmall(Graphics& g, RectF r, float rad, float scale);
 enum Icon { I_REGION, I_WINDOW, I_MONITOR, I_SCROLL, I_RECT, I_ARROW, I_PEN, I_TEXT, I_MOSAIC, I_UNDO,
             I_PIN, I_COPY, I_SAVE, I_MIC, I_MIC_OFF, I_CAMERA, I_PAUSE, I_PLAY, I_STOP, I_SPEAKER, I_CLOSE,
@@ -170,6 +178,12 @@ void DrawIcon(Graphics& g, Icon id, float x, float y, float size, const Color& c
 void Text(Graphics& g, const std::wstring& s, float x, float y, float px, int weight, const Color& c,
           int align = 0 /*0 left 1 center 2 right*/, float tracking = 0.f, float boxW = 0);
 float TextWidth(Graphics& g, const std::wstring& s, float px, int weight, float tracking = 0.f);
+// Hand-drawn illustrations (art.cpp)
+enum Art { A_REGION, A_WINDOW, A_FULL, A_SCROLL, A_REC_FULL, A_REC_WINDOW, A_REC_REGION, A_EMPTY, A_HERO, A_ICON, A_ICON_SMALL };
+void ParsePath(const wchar_t* s, GraphicsPath& stroke, GraphicsPath* fill = nullptr);
+void DrawArt(Graphics& g, Art a, RectF box);  // centred in box, keeps proportions
+void Squiggle(Graphics& g, float x, float y, float w, float s, const Color& c);
+void ReleaseArt();
 TextRenderingHint TextHint(float scale);
 void ReleaseCaches();  // must run before GdiplusShutdown
 }

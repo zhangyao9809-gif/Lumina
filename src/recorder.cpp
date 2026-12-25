@@ -965,7 +965,7 @@ static void DrawBarToGraphics(Graphics& gr, int W, int H, float s, int sec, bool
     RectF pill;
     if (opaqueRgn) {
         // Non-layered SetWindowRgn capsule: WDA_EXCLUDEFROMCAPTURE is 100% reliable on Win10/11
-        gr.Clear(Color(255, 29, 29, 31));
+        gr.Clear(gfx::C(gfx::INK));
         pill = RectF(0.f, 0.f, (REAL)W, (REAL)H);
         GraphicsPath bp;
         gfx::RoundRectPath(bp, RectF(0.75f, 0.75f, W - 1.5f, H - 1.5f), (H - 1.5f) / 2.f);
@@ -975,7 +975,7 @@ static void DrawBarToGraphics(Graphics& gr, int W, int H, float s, int sec, bool
         gr.Clear(Color(0, 0, 0, 0));
         pill = RectF(4 * s, 4 * s, W - 8 * s, H - 8 * s);
         gfx::ShadowSmall(gr, pill, pill.Height / 2, s);
-        gfx::FillRound(gr, pill, pill.Height / 2, Color(224, 29, 29, 31));
+        gfx::FillRound(gr, pill, pill.Height / 2, gfx::C(gfx::INK, 224));
         GraphicsPath bp;
         gfx::RoundRectPath(bp, pill, pill.Height / 2);
         Pen edge(Color(38, 255, 255, 255), 1.f);
@@ -983,12 +983,12 @@ static void DrawBarToGraphics(Graphics& gr, int W, int H, float s, int sec, bool
     }
 
     float x = pill.X + 18 * s, cy = pill.Y + pill.Height / 2;
-    SolidBrush dotBr(paused ? Color(255, 255, 159, 10) : Color(255, 255, 59, 48));
+    SolidBrush dotBr(paused ? gfx::C(gfx::OCHRE) : gfx::C(gfx::LIVE));
     gr.FillEllipse(&dotBr, x, cy - 4.5f * s, 9 * s, 9 * s);
     x += 18 * s;
 
     std::wstring tm = Fmt(L"%02d:%02d", sec / 60, sec % 60);
-    gfx::Text(gr, tm, x, cy - 14 * s * 0.66f, 14 * s, 600, Color(255, 255, 255, 255));
+    gfx::Text(gr, tm, x, cy - 14 * s * 0.66f, 14 * s, 600, gfx::C(gfx::SURFACE));
     x += 54 * s;
 
     auto addBtn = [&](int idx, float bw, float bh) -> RectF {
@@ -1001,21 +1001,21 @@ static void DrawBarToGraphics(Graphics& gr, int W, int H, float s, int sec, bool
     RectF bPause = addBtn(0, 32 * s, 32 * s);
     if (hoverBtn == 0) gfx::FillRound(gr, bPause, 16 * s, Color(36, 255, 255, 255));
     gfx::DrawIcon(gr, paused ? gfx::I_PLAY : gfx::I_PAUSE, bPause.X + 6 * s, bPause.Y + 6 * s, 20 * s,
-                  Color(255, 255, 255, 255));
+                  gfx::C(gfx::SURFACE));
 
     RectF bStop = addBtn(1, 36 * s, 36 * s);
-    gfx::FillRound(gr, bStop, 18 * s, gfx::C(hoverBtn == 1 ? 0xFF5147 : 0xFF3B30));
-    gfx::DrawIcon(gr, gfx::I_STOP, bStop.X + 8 * s, bStop.Y + 8 * s, 20 * s, Color(255, 255, 255, 255));
+    gfx::FillRound(gr, bStop, 18 * s, gfx::C(hoverBtn == 1 ? gfx::DANGER_HI : gfx::LIVE));
+    gfx::DrawIcon(gr, gfx::I_STOP, bStop.X + 8 * s, bStop.Y + 8 * s, 20 * s, gfx::C(gfx::SURFACE));
 
     RectF bMic = addBtn(2, 32 * s, 32 * s);
     if (hoverBtn == 2) gfx::FillRound(gr, bMic, 16 * s, Color(36, 255, 255, 255));
     gfx::DrawIcon(gr, micMuted ? gfx::I_MIC_OFF : gfx::I_MIC, bMic.X + 6 * s, bMic.Y + 6 * s, 20 * s,
-                  micMuted ? Color(140, 255, 255, 255) : Color(255, 255, 255, 255));
+                  micMuted ? Color(140, 255, 255, 255) : gfx::C(gfx::SURFACE));
 
     RectF bPen = addBtn(3, 32 * s, 32 * s);
-    if (penOn) gfx::FillRound(gr, bPen, 16 * s, gfx::C(0x0071E3));
+    if (penOn) gfx::FillRound(gr, bPen, 16 * s, gfx::C(gfx::ACCENT));
     else if (hoverBtn == 3) gfx::FillRound(gr, bPen, 16 * s, Color(36, 255, 255, 255));
-    gfx::DrawIcon(gr, gfx::I_PEN, bPen.X + 6 * s, bPen.Y + 6 * s, 20 * s, Color(255, 255, 255, 255));
+    gfx::DrawIcon(gr, gfx::I_PEN, bPen.X + 6 * s, bPen.Y + 6 * s, 20 * s, gfx::C(gfx::SURFACE));
 }
 
 static void UpdateBarLayered(RecSession* r) {
@@ -1089,20 +1089,20 @@ static LRESULT CALLBACK RecFrameProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 gr.SetTextRenderingHint(gfx::TextHint(r->s));
                 float s = r->s;
                 if (r->mode != 0) {
-                    gr.Clear(gfx::C(0xFF3B30));
+                    gr.Clear(gfx::C(gfx::LIVE));
                 } else {
-                    gr.Clear(Color(255, 29, 29, 31));
+                    gr.Clear(gfx::C(gfx::INK));
                 }
                 RECT br = r->frameBadgeRc;
                 RectF brc((REAL)br.left, (REAL)br.top, (REAL)(br.right - br.left), (REAL)(br.bottom - br.top));
-                gfx::FillRound(gr, brc, 6 * s, Color(255, 29, 29, 31));
+                gfx::FillRound(gr, brc, 6 * s, gfx::C(gfx::INK));
                 GraphicsPath bp;
                 gfx::RoundRectPath(bp, RectF(brc.X + 0.5f, brc.Y + 0.5f, brc.Width - 1.f, brc.Height - 1.f), 6 * s);
                 Pen edge(Color(44, 255, 255, 255), 1.f);
                 gr.DrawPath(&edge, &bp);
                 std::wstring lbl = Fmt(L"%d × %d", r->outW, r->outH);
                 gfx::Text(gr, lbl, brc.X + 8 * s, brc.Y + (brc.Height - 12 * s * 1.32f) / 2, 12 * s, 500,
-                          Color(255, 255, 255, 255));
+                          gfx::C(gfx::SURFACE));
             }
             BitBlt(dc, 0, 0, W, H, mdc, 0, 0, SRCCOPY);
             SelectObject(mdc, old);
@@ -1141,7 +1141,7 @@ static LRESULT CALLBACK RecDrawProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (drawCur) copyCur = r->curStroke;
             }
             int pw = std::max(2, (int)std::lround(3.f * r->s));
-            LOGBRUSH lb = {BS_SOLID, RGB(0xFF, 0x3B, 0x30), 0};
+            LOGBRUSH lb = {BS_SOLID, RGB(0xE0, 0x40, 0x2F), 0};
             HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, (DWORD)pw, &lb, 0, nullptr);
             if (pen) {
                 HGDIOBJ old = SelectObject(dc, pen);
@@ -1485,7 +1485,7 @@ static RECT DrawLiveStrokesOnDc(HDC dc, RecSession* r, size_t& points) {
     RECT area{};
     if (r->strokes.empty() && (!r->drawingNow || r->curStroke.pts.size() < 2)) return area;
     int pw = std::max(2, (int)std::lround(3.f * r->s));
-    LOGBRUSH lb = {BS_SOLID, RGB(0xFF, 0x3B, 0x30), 0};
+    LOGBRUSH lb = {BS_SOLID, RGB(0xE0, 0x40, 0x2F), 0};
     HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, (DWORD)pw, &lb, 0, nullptr);
     if (!pen) return area;
     HGDIOBJ old = SelectObject(dc, pen);

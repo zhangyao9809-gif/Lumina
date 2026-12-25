@@ -87,17 +87,22 @@ static void Hairline(Graphics& g, RectF r, float rad, int a) {
     g.DrawPath(&pen, &p);
 }
 
-void Shadow(Graphics& g, RectF r, float rad, float scale) {
-    float s = std::max(0.75f, scale);
-    SoftShadow(g, r, rad, 22 * s, 8 * s, 0.075f);
-    SoftShadow(g, r, rad, 3 * s, 1 * s, 0.05f);
-    Hairline(g, r, rad, 10);
+void StrokeRound(Graphics& g, RectF r, float rad, const Color& c, float width) {
+    GraphicsPath p;
+    RoundRectPath(p, r, rad);
+    Pen pen(c, width);
+    g.DrawPath(&pen, &p);
+}
+
+void Panel(Graphics& g, RectF r, float rad, uint32_t fill) {
+    FillRound(g, r, rad, C(fill));
+    StrokeRound(g, r, rad, C(LINE), 1.f);
 }
 
 void ShadowSmall(Graphics& g, RectF r, float rad, float scale) {
     float s = std::max(0.75f, scale);
-    SoftShadow(g, r, rad, 9 * s, 3 * s, 0.10f);
-    Hairline(g, r, rad, 9);
+    SoftShadow(g, r, rad, 9 * s, 3 * s, 0.12f);
+    Hairline(g, r, rad, 26);
 }
 
 // ---- icon mini path language (24×24 grid) ----
@@ -133,79 +138,74 @@ static const wchar_t* IconSrc(Icon id) {
     return L"";
 }
 
-struct CachedIcon {
-    std::unique_ptr<GraphicsPath> sp, fp;
-    bool hasSp = false, hasFp = false;
-};
-static std::map<Icon, CachedIcon> g_iconCache;
-
-static const CachedIcon& GetCachedIcon(Icon id) {
-    auto it = g_iconCache.find(id);
-    if (it != g_iconCache.end()) return it->second;
-    CachedIcon ci;
-    ci.sp.reset(new GraphicsPath());
-    ci.fp.reset(new GraphicsPath());
-    const wchar_t* s = IconSrc(id);
-    GraphicsPath* tgt = ci.sp.get();
+void ParsePath(const wchar_t* s, GraphicsPath& stroke, GraphicsPath* fill) {
+    GraphicsPath* tgt = &stroke;
     bool fillNext = false;
     PointF cur(0, 0), start(0, 0);
     wchar_t cmd = 0;
-    auto num = [&](float& v) {
+    auto num = [&]() {
         while (*s == L' ') s++;
         wchar_t* e;
-        v = (float)wcstod(s, &e);
+        float v = (float)wcstod(s, &e);
         s = e;
+        return v;
     };
+    auto pick = [&] { tgt = fillNext && fill ? fill : &stroke; fillNext = false; };
     while (*s) {
         while (*s == L' ') s++;
         if (!*s) break;
-        if (iswalpha(*s)) { cmd = *s++; }
+        if (iswalpha(*s)) cmd = *s++;
         if (cmd == L'F') { fillNext = true; continue; }
         if (cmd == L'M') {
-            tgt = fillNext ? ci.fp.get() : ci.sp.get();
-            if (fillNext) ci.hasFp = true; else ci.hasSp = true;
-            fillNext = false;
-            float a, b; num(a); num(b);
+            pick();
+            float a = num(), b = num();
             tgt->StartFigure();
             cur = start = PointF(a, b);
             cmd = L'L';
         } else if (cmd == L'L') {
-            float a, b; num(a); num(b);
+            float a = num(), b = num();
             tgt->AddLine(cur, PointF(a, b));
             cur = PointF(a, b);
         } else if (cmd == L'C') {
-            float a, b, c2, d, e, f; num(a); num(b); num(c2); num(d); num(e); num(f);
-            tgt->AddBezier(cur, PointF(a, b), PointF(c2, d), PointF(e, f));
+            float a = num(), b = num(), c = num(), d = num(), e = num(), f = num();
+            tgt->AddBezier(cur, PointF(a, b), PointF(c, d), PointF(e, f));
             cur = PointF(e, f);
         } else if (cmd == L'Z') {
             tgt->CloseFigure();
             cur = start;
             cmd = 0;
         } else if (cmd == L'R') {
-            float a, b, w, h, r; num(a); num(b); num(w); num(h); num(r);
-            GraphicsPath* t = fillNext ? ci.fp.get() : ci.sp.get();
-            if (fillNext) ci.hasFp = true; else ci.hasSp = true;
-            fillNext = false;
-            RoundRectPath(*t, RectF(a, b, w, h), r);
+            float a = num(), b = num(), w = num(), h = num(), r = num();
+            pick();
+            RoundRectPath(*tgt, RectF(a, b, w, h), r);
             cmd = 0;
         } else if (cmd == L'O') {
-            float a, b, r; num(a); num(b); num(r);
-            GraphicsPath* t = fillNext ? ci.fp.get() : ci.sp.get();
-            if (fillNext) ci.hasFp = true; else ci.hasSp = true;
-            fillNext = false;
-            t->StartFigure();
-            t->AddEllipse(a - r, b - r, r * 2, r * 2);
+            float a = num(), b = num(), r = num();
+            pick();
+            tgt->StartFigure();
+            tgt->AddEllipse(a - r, b - r, r * 2, r * 2);
+            tgt->CloseFigure();
             cmd = 0;
         } else {
             s++;
         }
     }
-    auto res = g_iconCache.emplace(id, std::move(ci));
-    return res.first->second;
+}
+
+struct CachedIcon { GraphicsPath sp, fp; };
+static std::map<Icon, std::unique_ptr<CachedIcon>> g_iconCache;
+
+static CachedIcon& GetCachedIcon(Icon id) {
+    auto& ci = g_iconCache[id];
+    if (!ci) {
+        ci.reset(new CachedIcon);
+        ParsePath(IconSrc(id), ci->sp, &ci->fp);
+    }
+    return *ci;
 }
 
 void DrawIcon(Graphics& g, Icon id, float x, float y, float size, const Color& c, float stroke) {
-    const CachedIcon& ci = GetCachedIcon(id);
+    CachedIcon& ci = GetCachedIcon(id);
     float k = size / 24.f;
     GraphicsState st = g.Save();
     g.TranslateTransform(x, y);
@@ -214,30 +214,46 @@ void DrawIcon(Graphics& g, Icon id, float x, float y, float size, const Color& c
     pen.SetStartCap(LineCapRound);
     pen.SetEndCap(LineCapRound);
     pen.SetLineJoin(LineJoinRound);
-    if (ci.hasSp) g.DrawPath(&pen, ci.sp.get());
-    if (ci.hasFp) {
+    if (ci.sp.GetPointCount() > 0) g.DrawPath(&pen, &ci.sp);
+    if (ci.fp.GetPointCount() > 0) {
         SolidBrush br(c);
-        g.FillPath(&br, ci.fp.get());
-        g.DrawPath(&pen, ci.fp.get());
+        g.FillPath(&br, &ci.fp);
+        g.DrawPath(&pen, &ci.fp);
     }
     g.Restore(st);
 }
 
 // ---- text ----
-struct FontKey { int px10; bool bold; bool operator<(const FontKey& o) const { return px10 != o.px10 ? px10 < o.px10 : bold < o.bold; } };
-static std::map<FontKey, std::unique_ptr<Font>> g_fonts;
-static std::unique_ptr<FontFamily> g_family;
+enum Face { REGULAR, BOLD, HEADING };
+static int FaceOf(int weight) { return weight == SERIF ? HEADING : weight >= 600 ? BOLD : REGULAR; }
+static std::map<std::pair<int, int>, std::unique_ptr<Font>> g_fonts;  // (px * 10, face)
+static std::unique_ptr<FontFamily> g_family, g_serif;
+static std::unique_ptr<PrivateFontCollection> g_embedded;
+
+static void LoadFamilies() {
+    g_family.reset(new FontFamily(g.fontFamily.c_str()));
+    if (g_family->GetLastStatus() != Ok) g_family.reset(FontFamily::GenericSansSerif()->Clone());
+    HRSRC r = FindResourceW(g.hinst, MAKEINTRESOURCEW(201), RT_RCDATA);
+    HGLOBAL mem = r ? LoadResource(g.hinst, r) : nullptr;
+    if (!mem) return;
+    g_embedded.reset(new PrivateFontCollection);
+    g_serif.reset(new FontFamily);
+    int found = 0;
+    if (g_embedded->AddMemoryFont(LockResource(mem), (INT)SizeofResource(g.hinst, r)) != Ok ||
+        g_embedded->GetFamilies(1, g_serif.get(), &found) != Ok || found != 1)
+        g_serif.reset();
+}
+
 static Font* GetFont(float px, int weight) {
-    if (!g_family) {
-        g_family.reset(new FontFamily(g.fontFamily.c_str()));
-        if (g_family->GetLastStatus() != Ok) g_family.reset(FontFamily::GenericSansSerif()->Clone());
+    if (!g_family) LoadFamilies();
+    int px10 = (int)std::lround(px * 10), face = FaceOf(weight);
+    auto& f = g_fonts[{px10, face}];
+    if (!f) {
+        bool serif = face == HEADING && g_serif;
+        f.reset(new Font(serif ? g_serif.get() : g_family.get(), px10 / 10.f,
+                         face == REGULAR || serif ? FontStyleRegular : FontStyleBold, UnitPixel));
     }
-    FontKey k{(int)std::lround(px * 10), weight >= 600};
-    auto it = g_fonts.find(k);
-    if (it != g_fonts.end()) return it->second.get();
-    Font* f = new Font(g_family.get(), k.px10 / 10.f, k.bold ? FontStyleBold : FontStyleRegular, UnitPixel);
-    g_fonts[k].reset(f);
-    return f;
+    return f.get();
 }
 static StringFormat* Typo() {
     static StringFormat* sf = nullptr;
@@ -251,11 +267,11 @@ static StringFormat* Typo() {
 
 struct TwKey {
     int px10;
-    bool bold;
+    int face;
     std::wstring s;
     bool operator<(const TwKey& o) const {
         if (px10 != o.px10) return px10 < o.px10;
-        if (bold != o.bold) return bold < o.bold;
+        if (face != o.face) return face < o.face;
         return s < o.s;
     }
 };
@@ -263,7 +279,7 @@ static std::map<TwKey, float> g_twCache;
 static std::map<TwKey, std::vector<float>> g_advCache;
 
 static float BaseTextWidth(Graphics& g, const std::wstring& s, float px, int weight) {
-    TwKey k{(int)std::lround(px * 10), weight >= 600, s};
+    TwKey k{(int)std::lround(px * 10), FaceOf(weight), s};
     auto it = g_twCache.find(k);
     if (it != g_twCache.end()) return it->second;
     if (g_twCache.size() > 512) g_twCache.clear();
@@ -275,7 +291,7 @@ static float BaseTextWidth(Graphics& g, const std::wstring& s, float px, int wei
 }
 
 static const std::vector<float>& CharAdvances(Graphics& g, const std::wstring& s, float px, int weight) {
-    TwKey k{(int)std::lround(px * 10), weight >= 600, s};
+    TwKey k{(int)std::lround(px * 10), FaceOf(weight), s};
     auto it = g_advCache.find(k);
     if (it != g_advCache.end()) return it->second;
     if (g_advCache.size() > 64) g_advCache.clear();
@@ -335,6 +351,9 @@ void ReleaseCaches() {
     g_iconCache.clear();
     g_fonts.clear();
     g_family.reset();
+    g_serif.reset();
+    g_embedded.reset();
+    ReleaseArt();
 }
 
 }  // namespace gfx

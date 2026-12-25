@@ -8,10 +8,10 @@
 
 *Lightweight, minimalist, native C++20 screenshot & screen recording utility for Windows 10/11.*
 
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0071E3?style=flat-square)
-![Language](https://img.shields.io/badge/C%2B%2B-20%20Native%20Win32%2FGDI%2B-1D1D1F?style=flat-square)
-![Size](https://img.shields.io/badge/Single%20EXE-~630%20KB-34C759?style=flat-square)
-![Privacy](https://img.shields.io/badge/Offline-Zero%20Telemetry-6E6E73?style=flat-square)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-B4532F?style=flat-square)
+![Language](https://img.shields.io/badge/C%2B%2B-20%20Native%20Win32%2FGDI%2B-1F1E1B?style=flat-square)
+![Size](https://img.shields.io/badge/Single%20EXE-~630%20KB-67896A?style=flat-square)
+![Privacy](https://img.shields.io/badge/Offline-Zero%20Telemetry-635F55?style=flat-square)
 
 <img src="docs/home.png" alt="Lumina 主界面" width="760" />
 
@@ -25,7 +25,7 @@
 
 - **单文件即开即用**：原生 C++20 + Win32 / GDI+ / Media Foundation 实现，整个可执行文件仅约 **630 KB**，无需 Electron、WebView2、FFmpeg 或任何第三方运行库。
 - **纯粹本地隐私**：无登录、无广告、无联网遥测；开机自启默认关闭，截图与录屏只保存在本机，默认放在桌面，可在设置里改成任意目录。
-- **高级克制视觉**：Apple 风格柔和层次、高 DPI 逐屏自适应（Per-Monitor DPI V2）、QPC 丝滑动画与局部脏矩形重绘。
+- **温暖手绘视觉**：暖色纸面、衬线标题与原创手绘插画（全部由代码矢量绘制，不含图片素材），高 DPI 逐屏自适应（Per-Monitor DPI V2）、QPC 丝滑动画与局部脏矩形重绘。
 
 ---
 
@@ -97,7 +97,9 @@ release/LuminaTest.exe --selftest out   # 结果写入 out/selftest.log（会临
 ├── build.sh             # 一键构建与打包脚本
 ├── docs/                # 文档配图
 ├── res/
-│   ├── gen_icon.py      # 光学光圈应用图标生成器
+│   ├── gen_icon.py      # 应用图标生成器
+│   ├── gen_font.py      # 标题字体裁剪脚本，只保留用到的字
+│   ├── heading.ttf      # 标题字体（Noto Serif SC 子集，SIL OFL 1.1）
 │   ├── app.ico          # 多分辨率 Windows 图标
 │   ├── app.manifest     # PerMonitorV2 DPI 与视觉样式清单
 │   └── app.rc           # Windows 资源脚本
@@ -110,6 +112,7 @@ release/LuminaTest.exe --selftest out   # 结果写入 out/selftest.log（会临
     ├── pin.cpp          # 悬浮贴图窗口、滚轮缩放、透明度、无损旋转翻转与右键菜单
     ├── capture.cpp      # DXGI 桌面复制抓屏（含 HDR 换算）与 GDI 回退
     ├── recorder.cpp     # 录制调度、WASAPI 音频采集与 MP4/AVI 编码
-    ├── gfx.cpp          # 圆角、柔和阴影、24×24 线性图标与排版渲染引擎
+    ├── gfx.cpp          # 配色、圆角、24×24 线性图标与排版渲染引擎
+    ├── art.cpp          # 手绘插画：错位色块与抖动墨线，按尺寸缓存
     └── util.cpp         # 无损 PNG 编解码、剪贴板、Toast、设置持久化与开机自启
 ```

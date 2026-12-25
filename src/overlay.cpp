@@ -292,12 +292,12 @@ static void RestoreMain(MainState& m, bool keepHidden) {
 enum Tool { TOOL_NONE = -1, TOOL_RECT = 0, TOOL_ARROW, TOOL_PEN, TOOL_TEXT, TOOL_MOSAIC };
 enum BtnId { B_RECT = 0, B_ARROW, B_PEN, B_TEXT, B_MOSAIC, B_UNDO, B_PIN, B_COPY, B_SAVE, B_DONE,
              B_C0, B_C1, B_C2, B_C3, B_C4, B_CANCEL, B_START };
-static const uint32_t kColors[5] = {0xFF3B30, 0xFF9500, 0x34C759, 0x0071E3, 0x1D1D1F};
+static const uint32_t kColors[5] = {gfx::LIVE, 0xE9922B, 0x4F9260, 0x3478B4, gfx::INK};
 static const wchar_t* kColorNames[5] = {L"红色", L"橙色", L"绿色", L"蓝色", L"黑色"};
 
 struct Shape {
     int tool = TOOL_RECT;
-    uint32_t color = 0xFF3B30;
+    uint32_t color = gfx::LIVE;
     float width = 3;
     std::vector<PointF> pts;  // client coords
     std::wstring text;
@@ -657,12 +657,12 @@ static void DrawSizeLabel(Graphics& gr, Overlay* o, const RECT& rc) {
         x = std::clamp((float)rc.left + 6 * s, minX, maxX);
     }
     RectF pill(x, y, w, h);
-    gfx::FillRound(gr, pill, 7 * s, Color(224, 24, 24, 28));
+    gfx::FillRound(gr, pill, 7 * s, gfx::C(gfx::INK, 224));
     GraphicsPath rim;
     gfx::RoundRectPath(rim, pill, 7 * s);
     Pen rimPen(Color(48, 255, 255, 255), 1.f);
     gr.DrawPath(&rimPen, &rim);
-    gfx::Text(gr, t, x + w / 2.f, y + (h - fontPx * 1.32f) / 2.f, fontPx, 600, Color(255, 255, 255, 255), 1);
+    gfx::Text(gr, t, x + w / 2.f, y + (h - fontPx * 1.32f) / 2.f, fontPx, 600, gfx::C(gfx::SURFACE), 1);
 }
 
 static void DrawToolbar(Graphics& gr, Overlay* o) {
@@ -670,13 +670,13 @@ static void DrawToolbar(Graphics& gr, Overlay* o) {
     float s = o->s;
     RectF tb((REAL)o->tbRc.left, (REAL)o->tbRc.top, (REAL)RW(o->tbRc), (REAL)RH(o->tbRc));
     gfx::ShadowSmall(gr, tb, 16 * s, s);
-    gfx::FillRound(gr, tb, 16 * s, Color(242, 255, 255, 255));
+    gfx::FillRound(gr, tb, 16 * s, gfx::C(gfx::SURFACE, 248));
     if (!o->pick) {
         // separator
         RECT ub{};
         for (auto& b : o->btns) if (b.id == B_UNDO) ub = b.rc;
         float sx = ub.left - 7.5f * s;
-        Pen sp(Color(36, 0, 0, 0), 1.f);
+        Pen sp(gfx::C(gfx::INK, 40), 1.f);
         gr.DrawLine(&sp, sx, tb.Y + 14 * s, sx, tb.Y + tb.Height - 14 * s);
     }
     for (auto& b : o->btns) {
@@ -684,38 +684,38 @@ static void DrawToolbar(Graphics& gr, Overlay* o) {
         bool hov = o->hoverBtn == b.id;
         if (b.id <= B_MOSAIC) {
             bool act = o->tool == b.id;
-            if (act) gfx::FillRound(gr, r, 10 * s, gfx::C(0x0071E3));
-            else if (hov) gfx::FillRound(gr, r, 10 * s, Color(18, 0, 0, 0));
+            if (act) gfx::FillRound(gr, r, 10 * s, gfx::C(gfx::INK));
+            else if (hov) gfx::FillRound(gr, r, 10 * s, gfx::C(gfx::INK, 20));
             gfx::Icon ic[] = {gfx::I_RECT, gfx::I_ARROW, gfx::I_PEN, gfx::I_TEXT, gfx::I_MOSAIC};
             float is = 20 * s;
             gfx::DrawIcon(gr, ic[b.id], r.X + (r.Width - is) / 2, r.Y + (r.Height - is) / 2, is,
-                          act ? Color(255, 255, 255, 255) : gfx::C(0x1D1D1F));
+                          act ? gfx::C(gfx::SURFACE) : gfx::C(gfx::INK));
         } else if (b.id == B_UNDO || b.id == B_PIN || b.id == B_COPY || b.id == B_SAVE) {
             bool en = b.id != B_UNDO || !o->shapes.empty() || o->editingText;
-            if (hov && en) gfx::FillRound(gr, r, 10 * s, Color(18, 0, 0, 0));
+            if (hov && en) gfx::FillRound(gr, r, 10 * s, gfx::C(gfx::INK, 20));
             gfx::Icon ic = b.id == B_UNDO ? gfx::I_UNDO
                          : b.id == B_PIN  ? gfx::I_PIN
                          : b.id == B_COPY ? gfx::I_COPY
                                           : gfx::I_SAVE;
             float is = 20 * s;
             gfx::DrawIcon(gr, ic, r.X + (r.Width - is) / 2, r.Y + (r.Height - is) / 2, is,
-                          en ? gfx::C(0x1D1D1F) : gfx::C(0x1D1D1F, 70));
+                          en ? gfx::C(gfx::INK) : gfx::C(gfx::INK, 70));
         } else if (b.id == B_DONE || b.id == B_START) {
-            uint32_t c = b.id == B_DONE ? (hov ? 0x0077ED : 0x0071E3) : (hov ? 0xE30016 : 0xD70015);
+            uint32_t c = b.id == B_DONE ? (hov ? gfx::ACCENT_HI : gfx::ACCENT) : (hov ? gfx::DANGER_HI : gfx::DANGER);
             gfx::FillRound(gr, r, r.Height / 2, gfx::C(c));
             gfx::Text(gr, b.id == B_DONE ? L"完成" : o->startLabel, r.X + r.Width / 2, r.Y + (r.Height - 14 * s * 1.32f) / 2,
-                      14 * s, 600, Color(255, 255, 255, 255), 1);
+                      14 * s, 600, gfx::C(gfx::SURFACE), 1);
         } else if (b.id == B_CANCEL) {
             gfx::FillRound(gr, r, r.Height / 2,
-                           hov ? Color(28, 255, 59, 48) : Color(13, 0, 0, 0));
+                           hov ? gfx::C(gfx::LIVE, 28) : gfx::C(gfx::INK, 16));
             gfx::Text(gr, L"取消", r.X + r.Width / 2, r.Y + (r.Height - 14 * s * 1.32f) / 2, 14 * s, 500,
-                      hov ? gfx::C(0xD70015) : gfx::C(0x1D1D1F), 1);
+                      hov ? gfx::C(gfx::DANGER) : gfx::C(gfx::INK), 1);
         }
     }
     if (!IsRectEmpty(&o->colRc)) {
         RectF cr((REAL)o->colRc.left, (REAL)o->colRc.top, (REAL)RW(o->colRc), (REAL)RH(o->colRc));
         gfx::ShadowSmall(gr, cr, cr.Height / 2, s);
-        gfx::FillRound(gr, cr, cr.Height / 2, Color(242, 255, 255, 255));
+        gfx::FillRound(gr, cr, cr.Height / 2, gfx::C(gfx::SURFACE, 248));
         for (auto& b : o->btns) {
             if (b.id < B_C0 || b.id > B_C4) continue;
             int i = b.id - B_C0;
@@ -732,9 +732,9 @@ static void DrawToolbar(Graphics& gr, Overlay* o) {
     RECT tr = TipRect(o, &gr);
     if (!IsRectEmpty(&tr)) {
         RectF r((REAL)tr.left, (REAL)tr.top, (REAL)RW(tr), (REAL)RH(tr));
-        gfx::FillRound(gr, r, 6 * s, Color(230, 29, 29, 31));
+        gfx::FillRound(gr, r, 6 * s, gfx::C(gfx::INK, 230));
         gfx::Text(gr, BtnTip(o->hoverBtn), r.X + r.Width / 2, r.Y + (r.Height - 12 * s * 1.32f) / 2, 12 * s, 500,
-                  Color(255, 255, 255, 255), 1);
+                  gfx::C(gfx::SURFACE), 1);
     }
 }
 
@@ -807,7 +807,7 @@ static void Render(Overlay* o, RECT clip) {
     if (!IsRectEmpty(&show)) {
         RectF r((REAL)show.left, (REAL)show.top, (REAL)RW(show), (REAL)RH(show));
         if (!editLike) {
-            Pen p(gfx::C(0x0A84FF), 2.f * s);
+            Pen p(gfx::C(gfx::CLAY), 2.f * s);
             p.SetAlignment(PenAlignmentInset);
             gr.DrawRectangle(&p, r);
         } else {
@@ -1531,22 +1531,22 @@ bool OverlaySelfTest(const std::wstring& outDir, std::wstring& log) {
     o.shapes.push_back(sMosaic);
 
     Shape sRect;
-    sRect.tool = TOOL_RECT; sRect.color = 0xFF3B30; sRect.width = 3.0f;
+    sRect.tool = TOOL_RECT; sRect.color = gfx::LIVE; sRect.width = 3.0f;
     sRect.pts = {PointF(200, 100), PointF(340, 220)};
     o.shapes.push_back(sRect);
 
     Shape sArrow;
-    sArrow.tool = TOOL_ARROW; sArrow.color = 0x0071E3; sArrow.width = 3.0f;
+    sArrow.tool = TOOL_ARROW; sArrow.color = gfx::ACCENT; sArrow.width = 3.0f;
     sArrow.pts = {PointF(360, 200), PointF(500, 120)};
     o.shapes.push_back(sArrow);
 
     Shape sPen;
-    sPen.tool = TOOL_PEN; sPen.color = 0x34C759; sPen.width = 3.0f;
+    sPen.tool = TOOL_PEN; sPen.color = gfx::LEAF; sPen.width = 3.0f;
     sPen.pts = {PointF(200, 270), PointF(260, 310), PointF(330, 270), PointF(400, 310)};
     o.shapes.push_back(sPen);
 
     Shape sText;
-    sText.tool = TOOL_TEXT; sText.color = 0x1D1D1F; sText.fontPx = 22.0f;
+    sText.tool = TOOL_TEXT; sText.color = gfx::INK; sText.fontPx = 22.0f;
     sText.pts = {PointF(200, 340)};
     sText.text = L"Lumina 100%";
     o.shapes.push_back(sText);
